@@ -51,6 +51,14 @@ The `Reason:` field says why:
   1. Re-apply one change at a time (first only `[LE]`, then autosuspend, then Wi-Fi off) and test a fresh pairing plus a reconnect after each, including after suspend/resume and a cold boot via Wake-on-LAN.
   2. Watch `dmesg` for `rtw89`/`btrtl` coexistence messages while Wi-Fi is off.
   3. Decide the default: most likely **don't** turn the Wi-Fi radio off in `apply.sh` (make it opt-in).
+- **Isolation log (reference PC):**
+
+  | Date | Active changes | Result |
+  |---|---|---|
+  | 2026-11-26 | none (before the extra) | 11 reconnects in 3.4 h |
+  | 2026-11-26 | all three | 0 reconnects in 71 min; about a day later the PC couldn't connect or pair at all |
+  | 2026-11-28 00:11–00:22 | none (after `revert.sh`) | pairing works; 2 reconnects in ~10 min |
+  | 2026-11-28 00:23–00:52 | **`[LE]` only** (Wi-Fi radio on, autosuspend default) | 1 reconnect in ~29 min (`failed to send FF report`, ~80 s after a NetworkManager Wi-Fi scan; no clear correlation). Fresh pairing with these settings: not tested yet |
 - **Quick recovery:** `sudo ./revert.sh && sudo nmcli radio wifi on && sudo modprobe -r btusb && sudo modprobe btusb && sudo systemctl restart bluetooth`, then pair again. If even that fails: a full power cut (PSU off for 30 s), because Wake-on-LAN keeps the onboard chip powered through shutdowns and reboots.
 
 ## If dropouts continue
