@@ -59,6 +59,7 @@ The `Reason:` field says why:
   | 2026-11-26 | all three | 0 reconnects in 71 min; about a day later the PC couldn't connect or pair at all |
   | 2026-11-28 00:11–00:22 | none (after `revert.sh`) | pairing works; 2 reconnects in ~10 min |
   | 2026-11-28 00:23–00:52 | **`[LE]` only** (Wi-Fi radio on, autosuspend default) | 1 reconnect in ~29 min (`failed to send FF report`, ~80 s after a NetworkManager Wi-Fi scan; no clear correlation). Fresh pairing with these settings: not tested yet |
+  | 2026-11-28 00:53–00:57 | `[LE]` only | 1 reconnect in ~4 min (00:56:36, back after 2.4 s); **no** Wi-Fi scan in that window. Drops without rumble also happened (00:15, 00:20), so rumble is a symptom, not the trigger |
 - **Quick recovery:** `sudo ./revert.sh && sudo nmcli radio wifi on && sudo modprobe -r btusb && sudo modprobe btusb && sudo systemctl restart bluetooth`, then pair again. If even that fails: a full power cut (PSU off for 30 s), because Wake-on-LAN keeps the onboard chip powered through shutdowns and reboots.
 
 ## If dropouts continue
