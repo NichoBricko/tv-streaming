@@ -81,6 +81,25 @@ The `Reason:` field says why:
   | 2026-11-28 01:21–01:42 (RSSI log) | play mode, **antenna connectors tightened**, couch | average −91 dBm (before −94), mostly −87 to −95, dips to −105/−107; 1 drop in 21 min (before: 1 in ~7 min), at 01:42:31 during a −95…−105 stretch. Slightly better, still at the limit |
   | 2026-11-28 12:16–17:20 | mode switch (play mode while connected, i.e. Wi-Fi radio **off** + autosuspend off) | ~17 drops with rumble failures in ~5 h (gaps often 30–47 min). Wi-Fi was off during every drop, so Wi-Fi scanning isn't the trigger; the 71 clean minutes on 2026-11-26 fit this pattern and didn't prove the fix |
   | 2026-11-28 17:25–17:52 (btmon, 27 min) | play mode | Controller features: **no LE Power Control, no 2M/Coded PHY**. It requested 7.5 ms interval / 3 s timeout. Traffic tiny and steady (~100 input reports/s, a few rumble packets/s), **0 unconfirmed packets** (no buffer backlog), PC→controller delivery latency flat at ~13 ms for the whole session. Then the controller's packets **stop abruptly** (last at 1625.96 s) and the link times out exactly 3 s later (0x08). No gradual degradation, no overload: a sudden total loss of the radio link |
+- **Leading suspect (research 2026-11-28): the rtw89 Wi-Fi/Bluetooth coexistence code in kernel 7.3.**
+  - About 40 coex commits first shipped in v7.3. One of them changed `_update_bt_scbd()`, which reads the Bluetooth status from the chip:
+    - **6.18, 7.1, 7.2:** read the hardware register (`_read_scbd()`).
+    - **7.3 and 7.3.6:** use only a cached value (`bt->scbd_c2h`). That cache is zeroed whenever Bluetooth restarts and is only refilled by firmware events.
+    - **upstream master:** reads hardware again for non-event paths (fix "coex: fix BT scoreboard update for non-C2H paths"; not in 7.3.6).
+    - Verified in the downloaded sources.
+  - Effect: at a Wi-Fi start (every idle-scan wake-up, or rfkill unblock) coex can believe Bluetooth is off and give the radio to Wi-Fi only, starving Bluetooth for seconds. That's the same pattern as a public SteamOS report (#2530: Realtek combo, same controller 045E:0B13, same 7.5 ms / 3 s link, drops every 2–20 min).
+  - **The reference PC has only ever run 7.3** (installed 2026-11-22), so an older kernel was never compared.
+  - Not explained by this alone: drops with the Wi-Fi radio rfkilled.
+  - Also found:
+    - The Bluetooth firmware 0x048AD230 (2023) is the newest; the only older blob has known bugs.
+    - Steam can't open the controller's hidraw here, so Steam Input isn't involved.
+    - The controller overrides our `[LE]` timing with its own 7.5 ms / 3 s.
+    - Per `rtw8851b.c`, RFE type 2 means two antennas (Bluetooth has its own path), not a shared one.
+- **Test plan (one change per session, 1–2 h, count drops with `journalctl -k -b | grep -c "input: Xbox Wireless Controller"`; baseline ≈ 3–4/h):**
+  1. **Boot `linux-cachyos-lts` (6.18)** with the mode switch stopped (`sudo systemctl disable --now xbox-bt-modeswitch`, Wi-Fi radio left at its default). No drops = the 7.3 coex regression: stay on LTS until a kernel with the fix ships, and report it to CachyOS.
+  2. Still drops: **blacklist `rtw89_8851be` for one boot** (Ethernet-only PC): `echo "blacklist rtw89_8851be" | sudo tee /etc/modprobe.d/zz-no-rtw89-test.conf`, reboot; revert by deleting the file. Removes all coex code.
+  3. **Rumble off** for one session (Steam and in-game). Linux's hid-microsoft sends rumble without throttling (SDL throttles to 50 ms).
+  4. Last resort: a non-Realtek USB Bluetooth adapter (CSR, Intel, MediaTek) on an extension, onboard Bluetooth disabled (`echo 0 | sudo tee /sys/bus/usb/devices/6-2/authorized`), or the Xbox Wireless Adapter.
 - **Middle ground (implemented 2026-11-28):** the play/connect mode switch above. Wi-Fi off + autosuspend off only while a controller is connected; defaults otherwise. To be confirmed over a few days, including a cold boot via Wake-on-LAN and a fresh pairing.
 - **Quick recovery:** `sudo ./revert.sh && sudo nmcli radio wifi on && sudo modprobe -r btusb && sudo modprobe btusb && sudo systemctl restart bluetooth`, then pair again. If even that fails: a full power cut (PSU off for 30 s), because Wake-on-LAN keeps the onboard chip powered through shutdowns and reboots.
 
