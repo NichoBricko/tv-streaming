@@ -5,9 +5,12 @@
 # 1. BlueZ LE connection parameters in /etc/bluetooth/main.conf [LE]:
 #    short connection interval + 2 s supervision timeout (Linux default ~420 ms
 #    drops the link on a short radio hiccup, then takes ~1 s to reconnect).
-# 2. Bluetooth USB autosuspend off (btusb), now and after reboots.
-# 3. Wi-Fi radio off (combo Wi-Fi/Bluetooth chips share the antenna; idle Wi-Fi
-#    scans steal airtime) - skipped with --keep-wifi or if Wi-Fi is in use.
+# 2. xbox-bt-modeswitch.service: while a game controller is connected ("play
+#    mode") Bluetooth USB autosuspend off and the Wi-Fi radio off (combo
+#    Wi-Fi/Bluetooth chips share the radio; idle Wi-Fi scans steal airtime);
+#    with no controller connected ("connect mode") both back to normal, so
+#    pairing and reconnecting work. Wi-Fi is never touched with --keep-wifi or
+#    while it's in use.
 # Undo everything with: sudo ./revert.sh
 set -euo pipefail
 DRY=no; KEEP_WIFI=no
@@ -18,7 +21,19 @@ CONF=/etc/bluetooth/main.conf
 STATE=/var/lib/xbox-controller-bluetooth; MODPROBE=/etc/modprobe.d/btusb-no-autosuspend.conf
 
 echo "== BlueZ LE connection parameters ($CONF)"
-[[ -e $CONF.pre-xbox-bt ]] || run cp -p "$CONF" "$CONF.pre-xbox-bt"
+if [[ ! -e $CONF.pre-xbox-bt ]]; then
+  # Already tuned but the backup is gone (e.g. after revert + manual copies)? On
+  # Arch, take the pristine file from the cached bluez package instead.
+  pkg=""
+  if grep -q '^ConnectionSupervisionTimeout=200' "$CONF" && command -v pacman >/dev/null && command -v bsdtar >/dev/null; then
+    pkg=$(ls /var/cache/pacman/pkg/bluez-"$(pacman -Q bluez | awk '{print $2}')"-*.pkg.tar.zst 2>/dev/null | head -1)
+  fi
+  if [[ -n $pkg ]]; then
+    run sh -c "bsdtar -xOf '$pkg' etc/bluetooth/main.conf > '$CONF.pre-xbox-bt'"; echo "   backup taken from $pkg"
+  else
+    run cp -p "$CONF" "$CONF.pre-xbox-bt"
+  fi
+fi
 if [[ $DRY == yes ]]; then
   echo "[dry-run] set in [LE]: MinConnectionInterval=7 MaxConnectionInterval=9 ConnectionLatency=0 ConnectionSupervisionTimeout=200"
 else
@@ -42,24 +57,20 @@ PY
   echo "   set (backup: $CONF.pre-xbox-bt)"
 fi
 
-echo "== Bluetooth USB autosuspend off"
-run sh -c "echo 'options btusb enable_autosuspend=n' > $MODPROBE"
-for d in /sys/class/bluetooth/hci*/device/..; do
-  [[ -w $d/power/control ]] && run sh -c "echo on > $(readlink -f "$d")/power/control"
-done
-
-echo "== Wi-Fi radio"
-run mkdir -p "$STATE"
-if [[ $KEEP_WIFI == yes ]]; then
-  echo "   kept on (--keep-wifi)"
-elif nmcli -t -f TYPE,STATE device 2>/dev/null | grep -q '^wifi:connected'; then
-  echo "   Wi-Fi is in use - kept on (use Ethernet for game streaming)"
-elif [[ $(nmcli radio wifi 2>/dev/null) == enabled ]]; then
-  run nmcli radio wifi off; run touch "$STATE/wifi-was-on"; echo "   turned off"
-else
-  echo "   already off"
-fi
-
+echo "== Play/connect mode switch (xbox-bt-modeswitch.service)"
+# Wi-Fi radio off + autosuspend off only WHILE a controller is connected; both
+# back to normal when none is, so pairing and reconnecting keep working.
+# (Kept permanently off, they eventually broke new connections on a Realtek combo chip.)
+run rm -f /etc/modprobe.d/btusb-no-autosuspend.conf        # older static setting
+if [[ -e $STATE/wifi-was-on ]]; then run nmcli radio wifi on; run rm -f "$STATE/wifi-was-on"; fi   # older static setting
+HERE=$(cd "$(dirname "$0")" && pwd)
+run install -D -m 755 "$HERE/xbox-bt-modeswitch" /usr/local/lib/xbox-controller-bluetooth/xbox-bt-modeswitch
+run install -m 644 "$HERE/xbox-bt-modeswitch.service" /etc/systemd/system/xbox-bt-modeswitch.service
+if [[ $DRY == yes ]]; then echo "[dry-run] write /etc/xbox-bt-modeswitch.env (KEEP_WIFI=$KEEP_WIFI)"
+else printf 'KEEP_WIFI=%s\n' "$KEEP_WIFI" > /etc/xbox-bt-modeswitch.env; fi
+run systemctl daemon-reload
 echo "== Restart Bluetooth (the controller reconnects within a few seconds)"
 run systemctl restart bluetooth
-echo "Done. Autosuspend fully applies after the next reboot. Undo: sudo $(dirname "$0")/revert.sh"
+run systemctl enable --now xbox-bt-modeswitch.service
+run systemctl restart xbox-bt-modeswitch.service
+echo "Done. Watch it: journalctl -u xbox-bt-modeswitch -f    Undo: sudo $(dirname "$0")/revert.sh"

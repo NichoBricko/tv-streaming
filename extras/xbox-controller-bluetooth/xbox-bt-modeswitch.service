@@ -1,0 +1,14 @@
+[Unit]
+Description=Bluetooth controller play/connect mode switch (Wi-Fi radio + autosuspend)
+After=bluetooth.service NetworkManager.service
+Wants=bluetooth.service
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/xbox-bt-modeswitch.env
+ExecStart=/usr/local/lib/xbox-controller-bluetooth/xbox-bt-modeswitch
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

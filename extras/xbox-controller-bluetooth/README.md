@@ -11,16 +11,24 @@ journalctl -k -b | grep -E 'failed to send FF report|input: Xbox Wireless Contro
 - **Wi-Fi + Bluetooth combo chips share one antenna.** If Wi-Fi is enabled but unused, its background scans still steal airtime from Bluetooth.
 - **Bluetooth USB autosuspend** (`btusb`): rarely the cause, but cheap to rule out.
 
-> ⚠️ **Known problem (open): after `apply.sh`, new pairings and reconnects can fail completely.** See [below](#known-problem-the-pc-cant-connect-to-the-controller-any-more). Until it's resolved, prefer `--keep-wifi`, and run `revert.sh` first if the controller stops connecting.
+> ℹ️ Earlier versions turned the Wi-Fi radio and autosuspend off **permanently**, which eventually made new pairings/reconnects fail on a Realtek combo chip ([known problem](#known-problem-the-pc-cant-connect-to-the-controller-any-more)). Since 2026-11-28 `apply.sh` switches them **only while a controller is connected** (below).
 
 ## Fix (free, reversible)
 ```bash
 sudo ./apply.sh --dry-run    # preview
-sudo ./apply.sh              # LE parameters, autosuspend off, Wi-Fi radio off (only if unused)
+sudo ./apply.sh              # LE parameters + the play/connect mode switch
 ```
-- It **backs up** `/etc/bluetooth/main.conf` as `main.conf.pre-xbox-bt` and restarts Bluetooth; the controller reconnects by itself. Reboot once so the autosuspend change fully applies.
-- **Want to keep Wi-Fi?** Use `--keep-wifi`. If Wi-Fi is connected (in use), the script leaves it on anyway.
-- **Undo everything:** `sudo ./revert.sh`.
+1. **LE parameters** (always): 2 s supervision timeout and a short connection interval. It **backs up** `/etc/bluetooth/main.conf` as `main.conf.pre-xbox-bt` (on Arch from the cached bluez package if the file is already tuned).
+2. **`xbox-bt-modeswitch.service`** (root) watches BlueZ for a connected game controller:
+
+   | | Wi-Fi radio | Bluetooth USB autosuspend |
+   |---|---|---|
+   | **Play mode**: a controller connected for 5 s | off (only if Wi-Fi isn't in use) | off |
+   | **Connect mode**: no controller connected, at boot, on stop | back on (only if the service turned it off) | on (default) |
+
+   So the link gets the fully tuned radio while you play, and pairing/reconnecting always happen with the defaults that are known to work. Watch it: `journalctl -u xbox-bt-modeswitch -f`.
+- **Want to keep Wi-Fi?** Use `--keep-wifi` (only autosuspend is switched). If Wi-Fi is connected (in use), it's never turned off anyway.
+- **Undo everything:** `sudo ./revert.sh` (stops the service, which restores connect mode, restores `main.conf` and reloads the Bluetooth driver so the kernel really drops the tuned values).
 
 ## Find the real reason if it still drops
 Record one gaming session with the Bluetooth monitor, in a terminal:
@@ -61,6 +69,7 @@ The `Reason:` field says why:
   | 2026-11-28 00:23–00:52 | **`[LE]` only** (Wi-Fi radio on, autosuspend default) | 1 reconnect in ~29 min (`failed to send FF report`, ~80 s after a NetworkManager Wi-Fi scan; no clear correlation). Fresh pairing with these settings: not tested yet |
   | 2026-11-28 00:53–00:57 | `[LE]` only | 1 reconnect in ~4 min (00:56:36, back after 2.4 s); **no** Wi-Fi scan in that window. Drops without rumble also happened (00:15, 00:20), so rumble is a symptom, not the trigger |
   | 2026-11-28 ~00:58–01:00 (btmon) | `[LE]` only | 1 reconnect (01:00:23). `btmon`: **Disconnect reason Connection Timeout (0x08)** = the PC stopped receiving the controller's link-layer packets for the full 2 s; no Wi-Fi scan nearby. Points at the **onboard Realtek RTL8851 Bluetooth radio/antenna path** |
+- **Middle ground (implemented 2026-11-28):** the play/connect mode switch above. Wi-Fi off + autosuspend off only while a controller is connected; defaults otherwise. To be confirmed over a few days, including a cold boot via Wake-on-LAN and a fresh pairing.
 - **Quick recovery:** `sudo ./revert.sh && sudo nmcli radio wifi on && sudo modprobe -r btusb && sudo modprobe btusb && sudo systemctl restart bluetooth`, then pair again. If even that fails: a full power cut (PSU off for 30 s), because Wake-on-LAN keeps the onboard chip powered through shutdowns and reboots.
 
 ## If dropouts continue

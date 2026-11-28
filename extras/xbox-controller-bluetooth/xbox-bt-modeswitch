@@ -1,0 +1,153 @@
+#!/usr/bin/python3 -I
+"""Switch the Bluetooth radio between "play" and "connect" mode (runs as root).
+
+Why: on Wi-Fi + Bluetooth combo chips (reference: Realtek RTL8851), the Wi-Fi
+radio off + Bluetooth USB autosuspend off give a rock-solid controller link
+(0 dropouts in 71 min) - but kept that way, the PC eventually could not
+establish NEW connections at all (pairing/reconnect failed with
+"Connection Failed to be Established", 0x3e). With both at their defaults,
+pairing and reconnecting work, but the link drops now and then.
+
+So:
+  * a game controller is connected  -> PLAY mode    (after PLAY_DELAY seconds):
+        Wi-Fi radio off (only if Wi-Fi isn't in use), autosuspend off
+  * no game controller connected    -> CONNECT mode (immediately):
+        Wi-Fi radio back on (only if this service turned it off), autosuspend on
+
+A game controller = a connected BlueZ device with Icon "input-gaming" or a
+HID gamepad/joystick Appearance. Polls BlueZ over D-Bus (busctl) every
+POLL seconds. On stop, it always returns to CONNECT mode.
+
+Environment (/etc/xbox-bt-modeswitch.env): KEEP_WIFI=yes (never touch Wi-Fi),
+PLAY_DELAY (default 5), POLL (default 2).
+"""
+import glob
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+
+STATE_DIR = "/var/lib/xbox-controller-bluetooth"
+WIFI_MARK = os.path.join(STATE_DIR, "wifi-off-by-modeswitch")
+KEEP_WIFI = os.environ.get("KEEP_WIFI", "no") == "yes"
+PLAY_DELAY = float(os.environ.get("PLAY_DELAY", "5"))
+POLL = float(os.environ.get("POLL", "2"))
+GAMEPAD_APPEARANCES = {0x03C3, 0x03C4}       # HID joystick, gamepad
+
+
+def log(msg):
+    print(msg, flush=True)
+
+
+def run(*cmd):
+    return subprocess.run(cmd, capture_output=True, text=True)
+
+
+def gamepad_connected():
+    r = run("busctl", "--system", "--json=short", "call", "org.bluez", "/",
+            "org.freedesktop.DBus.ObjectManager", "GetManagedObjects")
+    if r.returncode != 0:
+        return False                          # bluetoothd not running
+    try:
+        objects = json.loads(r.stdout)["data"][0]
+    except (ValueError, KeyError, IndexError):
+        return False
+    for ifaces in objects.values():
+        dev = ifaces.get("org.bluez.Device1")
+        if not dev or not dev.get("Connected", {}).get("data"):
+            continue
+        icon = dev.get("Icon", {}).get("data", "")
+        appearance = dev.get("Appearance", {}).get("data", 0)
+        if icon == "input-gaming" or appearance in GAMEPAD_APPEARANCES:
+            return True
+    return False
+
+
+def bt_usb_power_controls():
+    """power/control files of the USB devices behind the Bluetooth adapters."""
+    out = []
+    for hci in glob.glob("/sys/class/bluetooth/hci*"):
+        if ":" in os.path.basename(hci):
+            continue                          # connection objects, not adapters
+        d = os.path.realpath(os.path.join(hci, "device"))
+        while d != "/" and not os.path.exists(os.path.join(d, "idVendor")):
+            d = os.path.dirname(d)            # walk up to the USB device
+        f = os.path.join(d, "power", "control")
+        if d != "/" and os.path.exists(f):
+            out.append(f)
+    return out
+
+
+def set_autosuspend(enabled):
+    for f in bt_usb_power_controls():
+        try:
+            with open(f, "w") as fh:
+                fh.write("auto" if enabled else "on")
+        except OSError as e:
+            log(f"could not write {f}: {e}")
+
+
+def wifi_in_use():
+    r = run("nmcli", "-t", "-f", "TYPE,STATE", "device")
+    return any(l.startswith("wifi:connected") for l in r.stdout.splitlines())
+
+
+def wifi_radio_enabled():
+    return run("nmcli", "radio", "wifi").stdout.strip() == "enabled"
+
+
+def play_mode():
+    set_autosuspend(False)
+    what = "autosuspend off"
+    if not KEEP_WIFI:
+        if wifi_in_use():
+            what += ", Wi-Fi kept on (in use)"
+        elif wifi_radio_enabled():
+            if run("nmcli", "radio", "wifi", "off").returncode == 0:
+                os.makedirs(STATE_DIR, exist_ok=True)
+                open(WIFI_MARK, "w").close()
+                what += ", Wi-Fi radio off"
+    log(f"controller connected -> PLAY mode ({what})")
+
+
+def connect_mode(reason="no controller connected"):
+    set_autosuspend(True)
+    what = "autosuspend on"
+    if os.path.exists(WIFI_MARK):
+        if run("nmcli", "radio", "wifi", "on").returncode == 0:
+            os.remove(WIFI_MARK)
+            what += ", Wi-Fi radio back on"
+    log(f"{reason} -> CONNECT mode ({what})")
+
+
+def main():
+    stop = False
+
+    def on_signal(*_):
+        nonlocal stop
+        stop = True
+    signal.signal(signal.SIGTERM, on_signal)
+    signal.signal(signal.SIGINT, on_signal)
+
+    connect_mode("starting")                  # known state; also undoes a crash
+    mode, since = "connect", None
+    while not stop:
+        if gamepad_connected():
+            since = since or time.monotonic()
+            if mode == "connect" and time.monotonic() - since >= PLAY_DELAY:
+                play_mode()
+                mode = "play"
+        else:
+            since = None
+            if mode == "play":
+                connect_mode()
+                mode = "connect"
+        time.sleep(POLL)
+    connect_mode("stopping")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
