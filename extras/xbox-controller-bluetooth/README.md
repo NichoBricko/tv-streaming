@@ -30,6 +30,13 @@ sudo ./apply.sh              # LE parameters + the play/connect mode switch
 - **Want to keep Wi-Fi?** Use `--keep-wifi` (only autosuspend is switched). If Wi-Fi is connected (in use), it's never turned off anyway.
 - **Undo everything:** `sudo ./revert.sh` (stops the service, which restores connect mode, restores `main.conf` and reloads the Bluetooth driver so the kernel really drops the tuned values).
 
+## Measure the link while playing
+Log the live signal strength (RSSI) once per second, play from your usual spot, then Ctrl+C:
+```bash
+sudo sh -c 'while true; do echo "$(date +%T) $(btmgmt conn-info -t 1 <controller MAC> 2>&1 | grep -io "rssi -*[0-9]*")"; sleep 1; done > /tmp/rssi.log'
+```
+Around −50 to −75 dBm is healthy; below about −90 the link is at its limit and drops are expected, whatever the software settings. Fix the radio path then: antenna connectors tight, antennas on top of the desk with a clear view of the couch, or a USB Bluetooth adapter on an extension cable towards the couch.
+
 ## Find the real reason if it still drops
 Record one gaming session with the Bluetooth monitor, in a terminal:
 ```bash
@@ -69,6 +76,8 @@ The `Reason:` field says why:
   | 2026-11-28 00:23–00:52 | **`[LE]` only** (Wi-Fi radio on, autosuspend default) | 1 reconnect in ~29 min (`failed to send FF report`, ~80 s after a NetworkManager Wi-Fi scan; no clear correlation). Fresh pairing with these settings: not tested yet |
   | 2026-11-28 00:53–00:57 | `[LE]` only | 1 reconnect in ~4 min (00:56:36, back after 2.4 s); **no** Wi-Fi scan in that window. Drops without rumble also happened (00:15, 00:20), so rumble is a symptom, not the trigger |
   | 2026-11-28 ~00:58–01:00 (btmon) | `[LE]` only | 1 reconnect (01:00:23). `btmon`: **Disconnect reason Connection Timeout (0x08)** = the PC stopped receiving the controller's link-layer packets for the full 2 s; no Wi-Fi scan nearby. Points at the **onboard Realtek RTL8851 Bluetooth radio/antenna path** |
+  | 2026-11-28 01:07–01:09 | **mode switch, play mode** (= the full 2026-11-26 setup) | still 1 reconnect after ~50 s, so the radio settings weren't the difference |
+  | 2026-11-28 01:10–01:18 (RSSI log, `btmgmt conn-info` 1/s) | play mode, playing from the couch | link RSSI **−91 to −98 dBm on average, dips to −105/−107**; the one drop (01:18:04) came right after 4 s at −107. At the PC afterwards: −53 to −65. **Weak signal at the couch: range/antenna path** |
 - **Middle ground (implemented 2026-11-28):** the play/connect mode switch above. Wi-Fi off + autosuspend off only while a controller is connected; defaults otherwise. To be confirmed over a few days, including a cold boot via Wake-on-LAN and a fresh pairing.
 - **Quick recovery:** `sudo ./revert.sh && sudo nmcli radio wifi on && sudo modprobe -r btusb && sudo modprobe btusb && sudo systemctl restart bluetooth`, then pair again. If even that fails: a full power cut (PSU off for 30 s), because Wake-on-LAN keeps the onboard chip powered through shutdowns and reboots.
 
