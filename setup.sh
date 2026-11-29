@@ -431,12 +431,28 @@ firewall_rules() {  # firewall_rules add|delete
   esac
 }
 
+# Pointer follows the input device: controller -> hidden, keyboard/mouse -> shown.
+install_input_watch() {
+  local u=/etc/systemd/system/sunshine-input-watch.service
+  if [[ ${HIDE_CURSOR:-yes} == yes && ${HIDE_CURSOR_ON_CONTROLLER:-yes} == yes ]]; then
+    say "Pointer: hidden on controller input, shown on keyboard/mouse (sunshine-input-watch)"
+    sudo_run install -D -m 755 "$REPO/lib/sunshine-input-watch.py" "$SYS_LIB/sunshine-input-watch.py"
+    sudo_run install -m 644 "$REPO/systemd/system/sunshine-input-watch.service" "$u"
+    sudo_run systemctl daemon-reload
+    sudo_run systemctl enable --now sunshine-input-watch.service
+    sudo_run systemctl restart sunshine-input-watch.service
+  elif [[ -e $u ]]; then
+    sudo_run systemctl disable --now sunshine-input-watch.service 2>/dev/null || true
+    sudo_run rm -f "$u"; sudo_run systemctl daemon-reload
+  fi
+}
+
 install_system() {
   say "System units (sudo)"
   local tmp; tmp=$(mktemp)
-  printf 'WOL_MAC=%s\nCLIENT_IP="%s"\nSUNSHINE_UNIT=%s\nSOD_USER=%s\nTV_AUTOLOGIN=%s\nTV_WAKE_TYPES="%s"\nTV_CLIENT_CHECK_SECONDS=%s\nSTREAM_IFACE=%s\nSTREAM_PACING_MBIT=%s\nFIREWALL_SCOPE=%s\n' \
+  printf 'WOL_MAC=%s\nCLIENT_IP="%s"\nSUNSHINE_UNIT=%s\nSOD_USER=%s\nTV_AUTOLOGIN=%s\nTV_WAKE_TYPES="%s"\nTV_CLIENT_CHECK_SECONDS=%s\nSTREAM_IFACE=%s\nSTREAM_PACING_MBIT=%s\nFIREWALL_SCOPE=%s\nSOD_BIN=%s\n' \
     "$WOL_MAC" "$CLIENT_IP" "$SUNSHINE_UNIT" "$(id -un)" "$TV_AUTOLOGIN" "$TV_WAKE_TYPES" "$TV_CLIENT_CHECK_SECONDS" \
-    "${STREAM_IFACE:-$WOL_IFACE}" "${STREAM_PACING_MBIT:-}" "$FIREWALL_SCOPE" > "$tmp"
+    "${STREAM_IFACE:-$WOL_IFACE}" "${STREAM_PACING_MBIT:-}" "$FIREWALL_SCOPE" "$BIN_DIR" > "$tmp"
   sudo_run install -m 644 "$tmp" "$SYS_ENV"; rm -f "$tmp"
   sudo_run install -D -m 755 "$REPO/lib/sunshine-wol-handler.py" "$SYS_LIB/sunshine-wol-handler.py"
   # learned MACs of the paired client (written at stream start as you, read at boot)
@@ -455,6 +471,7 @@ install_system() {
 
   install_tv_session
   install_stream_pacing
+  install_input_watch
 
   if [[ $FIREWALL_SCOPE == client ]]; then say "Firewall ($FIREWALL): only $CLIENT_IP may reach Sunshine"
   else say "Firewall ($FIREWALL): Sunshine reachable from private addresses on $(lan_ifaces) - only the paired client can stream"; fi
@@ -580,7 +597,7 @@ cmd_status() {
     info "$s: $(systemctl --user is-enabled "$s" 2>/dev/null || true) / $(systemctl --user is-active "$s" 2>/dev/null || true)"
   done
   say "System units"
-  for s in sunshine-wol.socket sunshine-resume.service sunshine-tv-autologin.service sunshine-tv-clientcheck.service sunshine-tv-wake.path sunshine-stream-pacing.service; do
+  for s in sunshine-wol.socket sunshine-resume.service sunshine-input-watch.service sunshine-tv-autologin.service sunshine-tv-clientcheck.service sunshine-tv-wake.path sunshine-stream-pacing.service; do
     info "$s: $(systemctl is-enabled "$s" 2>/dev/null || true) / $(systemctl is-active "$s" 2>/dev/null || true)"
   done
   if [[ -n ${NM_CONNECTION:-} ]] && has nmcli; then
@@ -658,7 +675,8 @@ cmd_uninstall() {
   say "System side (sudo)"
   remove_tv_session
   STREAM_PACING_MBIT="" install_stream_pacing
-  sudo_run systemctl disable --now sunshine-wol.socket sunshine-resume.service 2>/dev/null || true
+  sudo_run systemctl disable --now sunshine-wol.socket sunshine-resume.service sunshine-input-watch.service 2>/dev/null || true
+  sudo_run rm -f /etc/systemd/system/sunshine-input-watch.service
   sudo_run rm -f /etc/systemd/system/sunshine-wol.socket /etc/systemd/system/sunshine-wol.service \
     /etc/systemd/system/sunshine-resume.service "$SYS_ENV"
   sudo_run rm -rf "$SYS_LIB" "$SYS_STATE"

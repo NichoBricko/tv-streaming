@@ -9,6 +9,7 @@ Technical reference for the Linux implementation. For installing, see the [READM
 | **Wake from sleep** | Moonlight's Wake-on-LAN packet wakes the PC; `sunshine-resume.service` starts Sunshine. |
 | **Wake from power-off** | The PC boots; if the TV answers pings (it's on, so someone pressed Wake), the PC logs into the locked **TV session** by itself. See [TV session](#tv-session-cold-boot). |
 | **Self-repair** | Sunshine can start "successfully" yet find no display (right after resume, before the GPU's outputs are back). `sunshine-healthcheck.service` runs after every Sunshine start and on every Wake, and restarts it when its log says `Fatal: Unable to find display or encoder` (up to `SUNSHINE_START_RETRIES`). |
+| **Pointer follows the input** | While streaming the mouse pointer is hidden (KWin's "Hide Cursor" effect). With `sunshine-input-watch.service`, a controller button hides it any time and the first key press or mouse movement brings it back (e.g. TV switched off, back at the PC). |
 | **Auto stop** | Sunshine stops after `IDLE_LIMIT` (default 10 min) without a connected stream. |
 | **Unlock for the stream** | If the session is locked, it's unlocked when a **paired** client starts a stream, and locked again afterwards. If you were already logged in, it's left alone. |
 | **Display switching** | The PC's display switches to the client's resolution/fps, then back to the previous mode (KDE, X11, wlroots; GNOME via your own command). |
@@ -21,6 +22,7 @@ Technical reference for the Linux implementation. For installing, see the [READM
 | Component | Scope | What it does |
 |---|---|---|
 | `sunshine-wol.socket` + `sunshine-wol.service` | system | Listens on UDP 9. `sunshine-wol-handler.py` (runs as you) starts Sunshine **only** for a magic packet with your MAC from a **private LAN address** (`FIREWALL_SCOPE="lan"`) or from `CLIENT_IP` (`"client"`). If nobody is logged in yet, it remembers the wake (`/run/sunshine-on-demand/wake-pending`). |
+| `sunshine-input-watch.service` (`/usr/local/lib/sunshine-on-demand/sunshine-input-watch.py`) | system | Only with `HIDE_CURSOR_ON_CONTROLLER=yes` (default). Root, because it reads `/dev/input`, but it only looks at which **kind** of device produced input (controller with gamepad buttons vs keyboard/mouse), never at which keys. Runs `sunshine-cursor hide/restore` in your session. |
 | `sunshine-resume.service` | system | Starts Sunshine after every resume (the idle timer stops it again if nobody connects). |
 | `sunshine-healthcheck.service` + drop-in `<sunshine unit>.d/sunshine-on-demand.conf` | user | The drop-in makes every Sunshine start first wake the display (`ExecStartPre=sunshine-display-mode wake`: with the screen asleep, e.g. a locked desktop, capture finds no output) and then pull in the health check (`sunshine-on-demand healthcheck`); the Wake listener also starts the check when Sunshine already runs. |
 | `sunshine-login.service` | user | At login: starts Sunshine if a Wake arrived while nobody was logged in. |

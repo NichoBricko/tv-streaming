@@ -34,7 +34,7 @@ case "${1:-}" in
     kwriteconfig6 --file kwinrc --group Effect-hidecursor --key InactivityDuration "${HIDE_CURSOR_SECONDS:-1}"
     kwin loadEffect s hidecursor >/dev/null
     kwin reconfigureEffect s hidecursor >/dev/null
-    log "pointer hidden after ${HIDE_CURSOR_SECONDS:-1}s without mouse movement (for this stream)"
+    log "pointer hidden after ${HIDE_CURSOR_SECONDS:-1}s without mouse movement"
     ;;
   restore)
     [[ -r $STATE ]] || exit 0                    # we didn't change anything

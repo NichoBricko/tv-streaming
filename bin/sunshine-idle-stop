@@ -54,14 +54,20 @@ RUN=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 if [[ $last == *"CLIENT CONNECTED"* ]]; then
   # stream in progress. A Moonlight "resume" doesn't rerun the app's prep steps,
   # so hide the pointer again if a stream app is active but it's visible.
-  if [[ -e $RUN/sunshine-display-mode.prev && ! -e $RUN/sunshine-cursor.state ]] && [[ ${HIDE_CURSOR:-yes} == yes ]]; then
+  # (Not needed when sunshine-input-watch runs: a controller press hides it.)
+  if [[ -e $RUN/sunshine-display-mode.prev && ! -e $RUN/sunshine-cursor.state ]] && [[ ${HIDE_CURSOR:-yes} == yes ]] \
+     && ! systemctl is-active --quiet sunshine-input-watch.service; then
     "$BIN/sunshine-cursor" hide
   fi
   exit 0
 fi
 # No stream connected (the TV may just have been switched off without quitting
 # the app): give the pointer back right away instead of after IDLE_LIMIT.
-[[ -e $RUN/sunshine-cursor.state ]] && "$BIN/sunshine-cursor" restore
+# (With sunshine-input-watch the first key press / mouse move does that instead,
+# and a controller press may hide it on purpose while Sunshine idles.)
+if [[ -e $RUN/sunshine-cursor.state ]] && ! systemctl is-active --quiet sunshine-input-watch.service; then
+  "$BIN/sunshine-cursor" restore
+fi
 if [[ $last == *"CLIENT DISCONNECTED"* ]]; then
   idle_since=${last%%.*}                    # leading epoch seconds
 else

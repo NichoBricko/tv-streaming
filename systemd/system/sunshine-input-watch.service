@@ -1,0 +1,14 @@
+[Unit]
+Description=Hide the mouse pointer on controller input, show it on keyboard/mouse input (sunshine-on-demand)
+After=systemd-udevd.service
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/sunshine-on-demand.env
+ExecStart=/usr/local/lib/sunshine-on-demand/sunshine-input-watch.py
+Restart=on-failure
+RestartSec=5
+PrivateNetwork=yes
+
+[Install]
+WantedBy=multi-user.target
