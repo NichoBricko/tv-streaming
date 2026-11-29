@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# sunshine-cursor hide|restore
+#
+# Sunshine prep command: hide the mouse pointer while streaming. On Wayland a
+# program can't move the pointer out of the way, and Big Picture doesn't hide it
+# when you only use a controller, so it sits in the middle of the TV picture.
+#
+#   hide     loads KWin's built-in "Hide Cursor" effect (pointer disappears after
+#            HIDE_CURSOR_SECONDS without mouse movement, default 1), unless you
+#            already use it; remembers what it changed
+#   restore  unloads the effect again and restores your InactivityDuration
+#
+# KDE Plasma 6.1+ (KWin) only; does nothing elsewhere. Nothing is changed
+# permanently: the effect is loaded for the running session only.
+
+set -u
+CONFIG=${SOD_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/sunshine-on-demand/config.env}
+# shellcheck source=/dev/null
+[[ -r $CONFIG ]] && . "$CONFIG"
+STATE="${XDG_RUNTIME_DIR:-/tmp}/sunshine-cursor.state"
+log() { echo "sunshine-cursor: $*"; logger -t sunshine-cursor -- "$*" 2>/dev/null || true; }
+
+kwin() { busctl --user call org.kde.KWin /Effects org.kde.kwin.Effects "$@" 2>/dev/null; }
+have_kwin() { command -v kwriteconfig6 >/dev/null && kwin isEffectSupported s hidecursor | grep -q true; }
+
+case "${1:-}" in
+  hide)
+    have_kwin || exit 0
+    if kwin isEffectLoaded s hidecursor | grep -q true; then
+      log "Hide Cursor effect already in use; leaving it as it is"; exit 0
+    fi
+    prev=$(kreadconfig6 --file kwinrc --group Effect-hidecursor --key InactivityDuration 2>/dev/null)
+    printf 'prev_duration=%s\n' "$prev" > "$STATE"
+    kwriteconfig6 --file kwinrc --group Effect-hidecursor --key InactivityDuration "${HIDE_CURSOR_SECONDS:-1}"
+    kwin loadEffect s hidecursor >/dev/null
+    kwin reconfigureEffect s hidecursor >/dev/null
+    log "pointer hidden after ${HIDE_CURSOR_SECONDS:-1}s without mouse movement (for this stream)"
+    ;;
+  restore)
+    [[ -r $STATE ]] || exit 0                    # we didn't change anything
+    prev=$(sed -n 's/^prev_duration=//p' "$STATE"); rm -f "$STATE"
+    kwin unloadEffect s hidecursor >/dev/null
+    if [[ -n $prev ]]; then
+      kwriteconfig6 --file kwinrc --group Effect-hidecursor --key InactivityDuration "$prev"
+    else
+      kwriteconfig6 --file kwinrc --group Effect-hidecursor --key InactivityDuration --delete
+    fi
+    log "pointer back to normal"
+    ;;
+  *) echo "usage: $0 hide|restore" >&2; exit 2 ;;
+esac
+exit 0

@@ -260,7 +260,7 @@ configure_apps_json() {
   backup "$f"
   if [[ $DRY == yes ]]; then info "[dry-run] apps.json: app '$APP_NAME'$( [[ $REMOVE_DESKTOP_APP == yes ]] && echo ', remove Desktop')"; return; fi
   APP_NAME=$APP_NAME APP_OPEN_CMD=$APP_OPEN_CMD BIN=$BIN_DIR INHIBIT=$INHIBIT_SLEEP UNLOCK=$UNLOCK_FOR_STREAM \
-  BACKEND=$DISPLAY_BACKEND REMOVE_DESKTOP=$REMOVE_DESKTOP_APP FLATPAK=$SUNSHINE_FLATPAK \
+  BACKEND=$DISPLAY_BACKEND REMOVE_DESKTOP=$REMOVE_DESKTOP_APP FLATPAK=$SUNSHINE_FLATPAK HIDE_CURSOR=${HIDE_CURSOR:-yes} \
   python3 -I - "$f" <<'EOF'
 import json, os, sys
 path = sys.argv[1]; e = os.environ; b = e["BIN"]
@@ -280,6 +280,9 @@ if e["UNLOCK"] == "yes":
 if "bigpicture" in e["APP_OPEN_CMD"]:
     # undo runs after the display is restored, so Steam re-lays out for the normal mode
     prep.append({"do": "", "undo": f"{b}/sunshine-steam-reset"})
+if e["HIDE_CURSOR"] == "yes":
+    # KDE: pointer hidden after 1 s without mouse movement while streaming
+    prep.append({"do": f"{b}/sunshine-cursor hide", "undo": f"{b}/sunshine-cursor restore"})
 if e["BACKEND"] != "none":
     prep.append({"do": f"{b}/sunshine-display-mode stream", "undo": f"{b}/sunshine-display-mode restore"})
 detached = [f"setsid {b}/sunshine-open-app"]
