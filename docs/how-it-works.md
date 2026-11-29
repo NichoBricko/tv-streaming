@@ -43,7 +43,7 @@ Sunshine runs the **do** steps top→bottom when a stream starts, and the **undo
 | 1 | inhibit sleep | release |
 | 2 | `sunshine-session-lock unlock` (only if locked; always in the TV session) | `relock` (only if step 2 unlocked) |
 | 3 | - | `sunshine-steam-reset` (close Big Picture, restart Steam minimized; nothing in the TV session) |
-| 4 | `sunshine-cursor hide` (KDE: pointer hidden after 1 s without mouse movement) | `restore` |
+| 4 | `sunshine-cursor hide` (KDE: pointer hidden after 1 s without mouse movement) | `restore`; also within ~1 min after Moonlight disconnects without quitting (e.g. TV switched off), and whenever Sunshine stops. Re-hidden on a Moonlight "resume" |
 | 5 | `sunshine-display-mode stream` | `restore` (runs first) |
 
 The app's detached command is `sunshine-open-app`. It opens `APP_OPEN_CMD` (Steam Big Picture). Inside the TV session it only asks the session to start Steam.

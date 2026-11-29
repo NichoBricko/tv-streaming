@@ -49,9 +49,20 @@ start_s=$(date -d "$(systemctl --user show -p ActiveEnterTimestamp --value "$UNI
 last=$(journalctl --user -u "$UNIT" --since "@$start_s" -o short-unix --no-pager 2>/dev/null \
        | grep -E 'CLIENT (CONNECTED|DISCONNECTED)' | tail -1)
 
+BIN=$(dirname "$(readlink -f "$0")")
+RUN=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 if [[ $last == *"CLIENT CONNECTED"* ]]; then
-  exit 0                                    # stream in progress
-elif [[ $last == *"CLIENT DISCONNECTED"* ]]; then
+  # stream in progress. A Moonlight "resume" doesn't rerun the app's prep steps,
+  # so hide the pointer again if a stream app is active but it's visible.
+  if [[ -e $RUN/sunshine-display-mode.prev && ! -e $RUN/sunshine-cursor.state ]] && [[ ${HIDE_CURSOR:-yes} == yes ]]; then
+    "$BIN/sunshine-cursor" hide
+  fi
+  exit 0
+fi
+# No stream connected (the TV may just have been switched off without quitting
+# the app): give the pointer back right away instead of after IDLE_LIMIT.
+[[ -e $RUN/sunshine-cursor.state ]] && "$BIN/sunshine-cursor" restore
+if [[ $last == *"CLIENT DISCONNECTED"* ]]; then
   idle_since=${last%%.*}                    # leading epoch seconds
 else
   idle_since=$start_s                       # nobody connected yet

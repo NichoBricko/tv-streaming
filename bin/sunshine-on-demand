@@ -37,6 +37,7 @@ RUN=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 log() { echo "sunshine-on-demand: $*"; logger -t sunshine-on-demand -- "$*" 2>/dev/null || true; }
 
 cleanup() {
+  "$BIN/sunshine-cursor" restore               # no-op unless a stream hid the pointer
   local left=no
   [[ -e $RUN/sunshine-display-mode.prev || -e $RUN/sunshine-unlocked-session ]] && left=yes
   systemctl --user is-active --quiet sunshine-stream-inhibit.service && left=yes
