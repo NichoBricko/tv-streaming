@@ -321,10 +321,12 @@ install_user() {
   # Every Sunshine start also runs the health check (restarts it if it found no
   # display/encoder, e.g. right after resume from sleep).
   local dropin="$UNIT_DIR/$SUNSHINE_UNIT.d/sunshine-on-demand.conf"
-  if [[ $DRY == yes ]]; then info "[dry-run] write $dropin (Wants=sunshine-healthcheck.service)"
+  if [[ $DRY == yes ]]; then info "[dry-run] write $dropin (Wants=sunshine-healthcheck.service, ExecStartPre=display wake)"
   else
     mkdir -p "${dropin%/*}"
-    printf '# written by sunshine-on-demand setup.sh\n[Unit]\nWants=sunshine-healthcheck.service\n' > "$dropin"
+    # ExecStartPre: wake the display first - with the screen asleep (locked
+    # desktop), Sunshine's capture finds no output and fails.
+    printf '# written by sunshine-on-demand setup.sh\n[Unit]\nWants=sunshine-healthcheck.service\n[Service]\nExecStartPre=-%s/sunshine-display-mode wake\n' "$BIN_DIR" > "$dropin"
     info "wrote $dropin"
   fi
   run systemctl --user daemon-reload

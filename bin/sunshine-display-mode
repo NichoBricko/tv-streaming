@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# sunshine-display-mode stream|restore
+# sunshine-display-mode stream|restore|wake|current
 #
 # Sunshine prep command: switch the PC's display to the stream resolution when a
 # stream starts, and back to the previous mode when it ends.
@@ -7,6 +7,11 @@
 #   stream   remembers the current mode, then sets STREAM_MODE ("client" = the
 #            resolution/fps Moonlight requested: SUNSHINE_CLIENT_WIDTH/HEIGHT/FPS)
 #   restore  sets the remembered mode (or RESTORE_MODE from the config)
+#   wake     turns the display back on if it went to sleep (e.g. the desktop
+#            locked and the screen was powered down). Sunshine's KMS capture
+#            finds no screen while the outputs are off, and then fails with
+#            "Unable to find display or encoder". Run before every Sunshine
+#            start (systemd drop-in) and at stream start.
 #
 # Backends: kscreen (KDE), xrandr (X11), wlr-randr (wlroots), custom, none.
 
@@ -64,8 +69,26 @@ set_mode() {
   esac
 }
 
+# Power the display(s) on; harmless if they're already on.
+wake_display() {
+  if [[ -n ${WAYLAND_DISPLAY:-} ]] && command -v kscreen-doctor >/dev/null; then
+    kscreen-doctor --dpms on >/dev/null 2>&1                 # KDE Plasma (Wayland)
+  elif [[ -n ${WAYLAND_DISPLAY:-} ]] && command -v wlopm >/dev/null; then
+    wlopm --on '*' >/dev/null 2>&1                           # wlroots compositors
+  elif [[ -n ${DISPLAY:-} ]] && command -v xset >/dev/null; then
+    xset dpms force on >/dev/null 2>&1                       # X11
+  else
+    return 1
+  fi
+}
+
 case "${1:-}" in
+  wake)
+    if wake_display; then sleep 2; fi                          # let the compositor re-enable outputs
+    exit 0
+    ;;
   stream)
+    wake_display || true
     [[ $BACKEND == none ]] && exit 0
     prev=$(current_mode)
     [[ -n $prev ]] && printf '%s\n' "$prev" > "$STATE"
@@ -92,5 +115,5 @@ case "${1:-}" in
     if set_mode "$mode" "$tmpl"; then log "restored $OUT to $mode"; else log "could not restore $OUT to $mode"; fi
     ;;
   current) current_mode ;;
-  *) echo "usage: $0 stream|restore|current" >&2; exit 2 ;;
+  *) echo "usage: $0 stream|restore|wake|current" >&2; exit 2 ;;
 esac
