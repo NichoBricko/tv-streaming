@@ -17,7 +17,9 @@ opens. Turned-off screens are skipped by Sunshine's KMS capture, so no
                 screen, set it to WxH@R (or the closest mode), make it primary
                 at 0,0 and turn the other screens off
   restore       put the saved layout back exactly (modes, positions, primary,
-                scale, rotation, HDR/WCG/VRR on KDE); no-op if nothing saved
+                scale, rotation, HDR/WCG/VRR on KDE) and the default audio
+                output (HDMI/DP audio disappears with its screen); no-op if
+                nothing saved
   status        print the saved layout, if any, and the current one
 
 Which screen (DISPLAY_OUTPUT in config.env):
@@ -298,12 +300,40 @@ def pick_output(outs, w, h, r):
     return best, ["has the exact mode", "has the resolution", "primary screen"][score(best)[0]]
 
 
+# ---------------------------------------------------------------- audio
+# Turning a screen off removes its HDMI/DP audio device; most setups switch back
+# by themselves when it returns, this is the safety net (pactl, PipeWire/Pulse).
+def default_sink():
+    r = subprocess.run(["pactl", "get-default-sink"], capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def restore_audio(sink):
+    if not sink or sink.startswith("sink-sunshine"):
+        return
+    for _ in range(5):                                  # the device needs a moment to come back
+        time.sleep(1)
+        cur = default_sink()
+        if cur == sink:
+            return
+        names = subprocess.run(["pactl", "list", "short", "sinks"], capture_output=True, text=True).stdout
+        if any(l.split("\t")[1:2] == [sink] for l in names.splitlines()):
+            if subprocess.run(["pactl", "set-default-sink", sink], capture_output=True).returncode == 0:
+                log(f"audio output back to {sink} (was {cur or 'none'})")
+            return
+    log(f"audio output {sink} did not come back; leaving {default_sink() or 'none'}")
+
+
 # ---------------------------------------------------------------- actions
 def save(outs):
     os.makedirs(STATE_DIR, exist_ok=True)
     tmp = SAVED + ".tmp"
     with open(tmp, "w") as f:
-        json.dump({"backend": BACKEND, "saved_at": int(time.time()),
+        try:
+            sink = default_sink()
+        except OSError:
+            sink = ""
+        json.dump({"backend": BACKEND, "saved_at": int(time.time()), "audio_sink": sink,
                    "outputs": [{k: v for k, v in o.items() if k != "modes"} for o in outs]}, f, indent=1)
     os.replace(tmp, SAVED)
 
@@ -364,6 +394,10 @@ def restore():
         return 1
     os.remove(SAVED)
     log(f"restored layout: {summary(saved['outputs'])}")
+    try:
+        restore_audio(saved.get("audio_sink", ""))
+    except OSError:
+        pass                                            # no pactl
     return 0
 
 
