@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# sunshine-on-demand start|stop|status|cleanup|login|healthcheck|learn-client
+# sunshine-on-demand start|stop|status|cleanup|login|healthcheck|learn-client|desk-return
 #
 # Start/stop the Sunshine user service by hand (menu entries, KDE Connect, ...).
 # When started this way it still stops itself after IDLE_LIMIT without a stream.
@@ -19,6 +19,11 @@
 # it found no display/encoder at startup - e.g. right after resume from sleep,
 # before the GPU's outputs are back - and then no client can connect. If this
 # start logged "Fatal: Unable to find display or encoder", restart it.
+#
+# "desk-return" (sunshine-input-watch, on a key press / mouse move at the PC):
+# if no stream is connected - the TV was switched off without quitting the app -
+# put the pointer and the screen layout back right away. The stream app itself
+# stays active, so a Moonlight "resume" sets its layout up again.
 #
 # "learn-client" (first "do" step of the streamed app): Sunshine runs it while
 # the client's HTTPS launch request - which only a PAIRED client (certificate)
@@ -49,7 +54,28 @@ cleanup() {
   systemctl --user stop sunshine-stream-inhibit.service 2>/dev/null || true
 }
 
+# Is a Moonlight client connected right now? (last connect/disconnect event of
+# the current Sunshine run)
+stream_connected() {
+  systemctl --user is-active --quiet "$UNIT" || return 1
+  local since last
+  since=$(systemctl --user show -p ActiveEnterTimestamp --value "$UNIT")
+  last=$(journalctl --user -u "$UNIT" --since "$since" --no-pager -o cat 2>/dev/null \
+         | grep -E 'CLIENT (CONNECTED|DISCONNECTED)' | tail -1)
+  [[ $last == *"CLIENT CONNECTED"* ]]
+}
+
+desk_return() {
+  stream_connected && return 0                 # someone is streaming; leave it
+  "$BIN/sunshine-cursor" restore
+  "$BIN/sunshine-display-layout" restore
+}
+
 login() {
+  # a stream layout left behind by a crash, logout or power cut: screens back on
+  # (retry a few times: the screens may not be readable yet right at login)
+  local i
+  for i in 1 2 3 4 5; do "$BIN/sunshine-display-layout" restore && break; sleep 3; done
   local flag=/run/sunshine-on-demand/wake-pending age
   [[ -e $flag ]] || return 0
   age=$(( $(date +%s) - $(stat -c %Y "$flag") ))
@@ -115,6 +141,7 @@ case "${1:-status}" in
   login)   login ;;
   healthcheck) healthcheck ;;
   learn-client) learn_client ;;
+  desk-return) desk_return ;;
   status)  systemctl --user --no-pager status "$UNIT" ;;
-  *) echo "usage: $0 start|stop|status|cleanup|login|healthcheck|learn-client" >&2; exit 2 ;;
+  *) echo "usage: $0 start|stop|status|cleanup|login|healthcheck|learn-client|desk-return" >&2; exit 2 ;;
 esac

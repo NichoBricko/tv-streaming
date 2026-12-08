@@ -59,6 +59,8 @@ if [[ $last == *"CLIENT CONNECTED"* ]]; then
      && ! systemctl is-active --quiet sunshine-input-watch.service; then
     "$BIN/sunshine-cursor" hide
   fi
+  # same for the screen layout (one screen on), if it was put back meanwhile
+  "$BIN/sunshine-display-mode" reapply
   exit 0
 fi
 # No stream connected (the TV may just have been switched off without quitting
@@ -75,6 +77,13 @@ else
 fi
 
 idle=$(( $(date +%s) - idle_since ))
+# Screens: a stream's one-screen layout is put back once nobody has been connected
+# for a minute (not at once: a short network hiccup reconnects by itself, and a
+# stream that is just starting hasn't connected yet).
+layout=${XDG_STATE_HOME:-$HOME/.local/state}/sunshine-on-demand/display-layout.json
+if [[ -e $layout ]] && (( idle >= 60 )) && (( $(date +%s) - $(stat -c %Y "$layout") >= 60 )); then
+  "$BIN/sunshine-display-layout" restore
+fi
 if (( idle >= IDLE_LIMIT )); then
   echo "Sunshine idle for ${idle}s (limit ${IDLE_LIMIT}s); stopping it."
   # also undoes what a stream left behind if Moonlight disconnected without quitting the app

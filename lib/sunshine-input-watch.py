@@ -9,6 +9,10 @@ The switching itself is done in the desktop user's session by
 `sunshine-cursor hide|restore` (KWin's "Hide Cursor" effect), so nothing is
 changed permanently and the user's own setting is respected.
 
+Keyboard/mouse input at the PC also runs `sunshine-on-demand desk-return` while
+a stream's one-screen layout is active: if no client is connected any more (the
+TV was simply switched off), the other screens come back right away.
+
 A controller is a device with gamepad buttons (BTN_SOUTH); keyboards and mice
 come from udev (ID_INPUT_KEYBOARD / MOUSE). Extra keyboard/mouse interfaces of
 a controller or its dongle (e.g. the 8BitDo dongle) are ignored. Virtual devices from
@@ -38,7 +42,11 @@ try:
     pw = pwd.getpwnam(user)
 except KeyError:
     sys.exit(f"SOD_USER {user!r} not found")
-helper = os.path.join(os.environ.get("SOD_BIN", os.path.join(pw.pw_dir, ".local/bin")), "sunshine-cursor")
+bindir = os.environ.get("SOD_BIN", os.path.join(pw.pw_dir, ".local/bin"))
+helper = os.path.join(bindir, "sunshine-cursor")
+on_demand = os.path.join(bindir, "sunshine-on-demand")
+layout_file = os.path.join(pw.pw_dir, ".local/state/sunshine-on-demand/display-layout.json")
+DESK_RETURN_EVERY = 5.0
 
 
 def log(msg):
@@ -92,14 +100,27 @@ def classify():
     return out
 
 
-def run_helper(action):
+def as_user(*cmd):
     bus = f"/run/user/{pw.pw_uid}/bus"
-    if not os.path.exists(bus) or not os.access(helper, os.X_OK):
-        return                                  # nobody logged in / not installed
+    if not os.path.exists(bus):
+        return                                  # nobody logged in
     subprocess.run(["runuser", "-u", user, "--", "env",
                     f"XDG_RUNTIME_DIR=/run/user/{pw.pw_uid}",
-                    f"DBUS_SESSION_BUS_ADDRESS=unix:path={bus}", helper, action],
+                    f"DBUS_SESSION_BUS_ADDRESS=unix:path={bus}", *cmd],
                    capture_output=True, timeout=10)
+
+
+def run_helper(action):
+    if os.access(helper, os.X_OK):
+        as_user(helper, action)
+
+
+def desk_return():
+    """In the user's service manager (it has the Wayland session environment
+    that kscreen-doctor & co. need), not in this root process."""
+    if os.access(on_demand, os.X_OK):
+        as_user("systemd-run", "--user", "--quiet", "--collect", "--no-block",
+                "--unit", f"sunshine-desk-return-{int(time.time())}", on_demand, "desk-return")
 
 
 def kind_of(events, kind):
@@ -119,7 +140,7 @@ def kind_of(events, kind):
 
 
 def main():
-    fds, kinds, last_scan, mode = {}, {}, 0.0, None
+    fds, kinds, last_scan, mode, last_return = {}, {}, 0.0, None, 0.0
     while True:
         now = time.monotonic()
         if now - last_scan > RESCAN:
@@ -146,11 +167,20 @@ def main():
                 continue
             events = [EVENT.unpack_from(data, i) for i in range(0, len(data) - EVENT.size + 1, EVENT.size)]
             kind = kinds[dev]
-            if kind != mode and kind_of(events, kind):
+            if kind == mode and not (kind == "desk" and os.path.exists(layout_file)):
+                continue
+            if not kind_of(events, kind):
+                continue
+            if kind != mode:
                 mode = kind
                 run_helper("hide" if kind == "pad" else "restore")
                 log(f"{'controller' if kind == 'pad' else 'keyboard/mouse'} input -> pointer "
                     f"{'hidden' if kind == 'pad' else 'shown'}")
+            if kind == "desk" and os.path.exists(layout_file) \
+                    and time.monotonic() - last_return > DESK_RETURN_EVERY:
+                last_return = time.monotonic()
+                desk_return()
+                log("keyboard/mouse input while a stream layout is active -> desk-return")
 
 
 if __name__ == "__main__":
