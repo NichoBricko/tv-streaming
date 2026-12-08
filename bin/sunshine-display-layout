@@ -1,0 +1,402 @@
+#!/usr/bin/python3 -I
+"""sunshine-display-layout stream W H R | restore | status
+
+Multi-monitor handling for streams: while streaming, keep ONE screen on - the
+one best suited for the client's resolution - and turn the others off; put the
+full desktop layout back afterwards.
+
+Why: Sunshine (KMS capture) streams the first ACTIVE screen and Steam Big
+Picture opens on the primary one. With several screens on, the TV can get the
+wrong screen, a partial picture with black areas (the switched screen grows and
+overlaps its neighbour), or Big Picture on a screen that isn't streamed. With a
+single active screen, it is both what Sunshine captures and where every window
+opens. Turned-off screens are skipped by Sunshine's KMS capture, so no
+`output_name` has to be pinned.
+
+  stream W H R  save the current layout (unless one is already saved), pick the
+                screen, set it to WxH@R (or the closest mode), make it primary
+                at 0,0 and turn the other screens off
+  restore       put the saved layout back exactly (modes, positions, primary,
+                scale, rotation, HDR/WCG/VRR on KDE); no-op if nothing saved
+  status        print the saved layout, if any, and the current one
+
+Which screen (DISPLAY_OUTPUT in config.env):
+  auto (default)  a screen that has exactly WxH@R, else one that has WxH at
+                  another refresh rate, else the primary screen; ties go to a
+                  screen that is on, then to the primary
+  <connector>     always this one (e.g. HDMI-A-1), if it is connected
+
+Mode: exact -> WxH at the nearest refresh -> STREAM_MODE_FALLBACK -> the largest
+mode with the client's aspect ratio (Sunshine scales) -> the screen's current mode.
+STREAM_SINGLE_OUTPUT=no keeps the other screens on (only switches the mode).
+
+The saved layout lives in ~/.local/state/sunshine-on-demand/display-layout.json,
+so it survives a crash, logout or reboot; Sunshine's start, login, the end of a
+stream and the idle check all call `restore`.
+
+Backends (DISPLAY_BACKEND): kscreen (KDE Plasma), wlr-randr (wlroots), xrandr (X11).
+"""
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import time
+
+HOME = os.path.expanduser("~")
+CONFIG = os.environ.get("SOD_CONFIG") or os.path.join(
+    os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"), "sunshine-on-demand/config.env")
+STATE_DIR = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.join(HOME, ".local/state"),
+                         "sunshine-on-demand")
+SAVED = os.path.join(STATE_DIR, "display-layout.json")
+
+
+def load_config():
+    cfg = {}
+    try:
+        for line in open(CONFIG):
+            m = re.match(r"^([A-Z_][A-Z0-9_]*)=(.*)$", line.strip())
+            if m:
+                try:
+                    v = shlex.split(m.group(2), comments=True)
+                except ValueError:
+                    continue
+                cfg[m.group(1)] = v[0] if v else ""
+    except OSError:
+        pass
+    for k in ("DISPLAY_BACKEND", "DISPLAY_OUTPUT", "STREAM_MODE_FALLBACK", "STREAM_SINGLE_OUTPUT"):
+        if k in os.environ:
+            cfg[k] = os.environ[k]
+    return cfg
+
+
+CFG = load_config()
+BACKEND = CFG.get("DISPLAY_BACKEND", "none")
+
+
+def log(msg):
+    print(f"sunshine-display-layout: {msg}", flush=True)
+    subprocess.run(["logger", "-t", "sunshine-display-layout", "--", msg], capture_output=True)
+
+
+def run(cmd):
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        log(f"command failed ({r.returncode}): {' '.join(cmd)}: {(r.stderr or r.stdout).strip()[:300]}")
+    return r
+
+
+# ---------------------------------------------------------------- layout model
+# output: {name, enabled, primary(int priority, 1 = primary), x, y, scale,
+#          rotation, mode: {w,h,r,id}, modes: [{w,h,r,id}], extra: {...}}
+
+def mode_str(m):
+    return f"{m['w']}x{m['h']}@{round(m['r'])}" if m else "?"
+
+
+# --- kscreen (KDE Plasma)
+KS_ROT = {1: "none", 2: "left", 4: "inverted", 8: "right",
+          16: "flipped", 32: "flipped90", 64: "flipped180", 128: "flipped270"}
+KS_VRR = {0: "never", 1: "always", 2: "automatic"}
+
+
+def ks_read():
+    data = json.loads(subprocess.run(["kscreen-doctor", "-j"], capture_output=True, text=True).stdout)
+    outs = []
+    for o in data["outputs"]:
+        if not o.get("connected"):
+            continue
+        modes = [{"w": m["size"]["width"], "h": m["size"]["height"], "r": m["refreshRate"], "id": m["id"]}
+                 for m in o.get("modes", [])]
+        cur = next((m for m in modes if m["id"] == o.get("currentModeId")), None)
+        outs.append({"name": o["name"], "enabled": bool(o.get("enabled")), "priority": o.get("priority", 99),
+                     "x": o["pos"]["x"], "y": o["pos"]["y"], "scale": o.get("scale", 1),
+                     "rotation": o.get("rotation", 1), "mode": cur, "modes": modes,
+                     "extra": {"hdr": o.get("hdr"), "wcg": o.get("wcg"), "vrrPolicy": o.get("vrrPolicy")}})
+    return outs
+
+
+def ks_mode_arg(o, m):
+    """Prefer the mode id (exact refresh); fall back to WxH@R if ids changed."""
+    ids = {x["id"]: x for x in o["modes"]}
+    live = ids.get(m.get("id"))
+    if live and (live["w"], live["h"], round(live["r"])) == (m["w"], m["h"], round(m["r"])):
+        return m["id"]
+    same = [x for x in o["modes"] if (x["w"], x["h"]) == (m["w"], m["h"])]
+    if same:
+        return min(same, key=lambda x: abs(x["r"] - m["r"]))["id"]
+    return mode_str(m)
+
+
+def ks_stream(keep, mode, others):
+    run(["kscreen-doctor", f"output.{keep['name']}.enable", f"output.{keep['name']}.mode.{ks_mode_arg(keep, mode)}",
+         f"output.{keep['name']}.position.0,0", f"output.{keep['name']}.priority.1"])
+    if others:
+        run(["kscreen-doctor"] + [f"output.{o['name']}.disable" for o in others])
+
+
+def ks_restore(saved, live):
+    by_name = {o["name"]: o for o in live}
+    args = []
+    for o in saved:
+        lo = by_name.get(o["name"])
+        if lo is None:
+            continue                                    # unplugged meanwhile
+        n = o["name"]
+        if not o["enabled"]:
+            args.append(f"output.{n}.disable")
+            continue
+        args += [f"output.{n}.enable", f"output.{n}.position.{o['x']},{o['y']}",
+                 f"output.{n}.priority.{o['priority']}", f"output.{n}.scale.{o['scale']}",
+                 f"output.{n}.rotation.{KS_ROT.get(o['rotation'], 'none')}"]
+        if o["mode"]:
+            args.append(f"output.{n}.mode.{ks_mode_arg(lo, o['mode'])}")
+        ex = o.get("extra", {})
+        if ex.get("hdr") is not None:
+            args.append(f"output.{n}.hdr.{'enable' if ex['hdr'] else 'disable'}")
+        if ex.get("wcg") is not None:
+            args.append(f"output.{n}.wcg.{'enable' if ex['wcg'] else 'disable'}")
+        if ex.get("vrrPolicy") in KS_VRR:
+            args.append(f"output.{n}.vrrpolicy.{KS_VRR[ex['vrrPolicy']]}")
+    if args:
+        run(["kscreen-doctor"] + args)
+
+
+# --- wlr-randr (wlroots)
+def wlr_read():
+    outs = []
+    for i, o in enumerate(json.loads(subprocess.run(["wlr-randr", "--json"], capture_output=True, text=True).stdout)):
+        modes = [{"w": m["width"], "h": m["height"], "r": m["refresh"], "id": None} for m in o.get("modes", [])]
+        cur = next(({"w": m["width"], "h": m["height"], "r": m["refresh"], "id": None}
+                    for m in o.get("modes", []) if m.get("current")), None)
+        pos = o.get("position") or {"x": 0, "y": 0}
+        outs.append({"name": o["name"], "enabled": bool(o.get("enabled")), "priority": i + 1,
+                     "x": pos["x"], "y": pos["y"], "scale": o.get("scale", 1),
+                     "rotation": o.get("transform", "normal"), "mode": cur, "modes": modes, "extra": {}})
+    return outs
+
+
+def wlr_mode(m):
+    return f"{m['w']}x{m['h']}@{m['r']:.3f}Hz"
+
+
+def wlr_stream(keep, mode, others):
+    cmd = ["wlr-randr", "--output", keep["name"], "--on", "--mode", wlr_mode(mode), "--pos", "0,0"]
+    for o in others:
+        cmd += ["--output", o["name"], "--off"]
+    run(cmd)
+
+
+def wlr_restore(saved, live):
+    names = {o["name"] for o in live}
+    cmd = ["wlr-randr"]
+    for o in saved:
+        if o["name"] not in names:
+            continue
+        cmd += ["--output", o["name"]]
+        if not o["enabled"]:
+            cmd.append("--off")
+            continue
+        cmd += ["--on", "--pos", f"{o['x']},{o['y']}", "--scale", str(o["scale"]), "--transform", str(o["rotation"])]
+        if o["mode"]:
+            cmd += ["--mode", wlr_mode(o["mode"])]
+    if len(cmd) > 1:
+        run(cmd)
+
+
+# --- xrandr (X11)
+def xr_read():
+    outs, cur = [], None
+    for line in subprocess.run(["xrandr", "--query"], capture_output=True, text=True).stdout.splitlines():
+        m = re.match(r"^(\S+) (connected|disconnected)( primary)?(?: (\d+)x(\d+)\+(\d+)\+(\d+))?(?: (left|right|inverted|normal))?", line)
+        if m:
+            cur = None
+            if m.group(2) == "connected":
+                cur = {"name": m.group(1), "enabled": m.group(4) is not None,
+                       "priority": 1 if m.group(3) else 2, "x": int(m.group(6) or 0), "y": int(m.group(7) or 0),
+                       "scale": 1, "rotation": m.group(8) or "normal", "mode": None, "modes": [], "extra": {}}
+                outs.append(cur)
+            continue
+        mm = re.match(r"^\s+(\d+)x(\d+)i?\s+(.*)$", line)
+        if cur is not None and mm:
+            for rate in re.findall(r"([\d.]+)([ *+]*)", mm.group(3)):
+                md = {"w": int(mm.group(1)), "h": int(mm.group(2)), "r": float(rate[0]), "id": None}
+                cur["modes"].append(md)
+                if "*" in rate[1]:
+                    cur["mode"] = md
+    return outs
+
+
+def xr_stream(keep, mode, others):
+    cmd = ["xrandr", "--output", keep["name"], "--mode", f"{mode['w']}x{mode['h']}", "--rate", f"{mode['r']:.2f}",
+           "--pos", "0x0", "--primary"]
+    for o in others:
+        cmd += ["--output", o["name"], "--off"]
+    run(cmd)
+
+
+def xr_restore(saved, live):
+    names = {o["name"] for o in live}
+    cmd = ["xrandr"]
+    for o in saved:
+        if o["name"] not in names:
+            continue
+        cmd += ["--output", o["name"]]
+        if not o["enabled"] or not o["mode"]:
+            cmd.append("--off")
+            continue
+        cmd += ["--mode", f"{o['mode']['w']}x{o['mode']['h']}", "--rate", f"{o['mode']['r']:.2f}",
+                "--pos", f"{o['x']}x{o['y']}", "--rotate", o["rotation"]]
+        if o["priority"] == 1:
+            cmd.append("--primary")
+    if len(cmd) > 1:
+        run(cmd)
+
+
+BACKENDS = {"kscreen": (ks_read, ks_stream, ks_restore),
+            "wlr-randr": (wlr_read, wlr_stream, wlr_restore),
+            "xrandr": (xr_read, xr_stream, xr_restore)}
+
+
+# ---------------------------------------------------------------- selection
+def parse_mode(s):
+    m = re.fullmatch(r"(\d+)x(\d+)(?:@(\d+(?:\.\d+)?))?", (s or "").strip())
+    return (int(m.group(1)), int(m.group(2)), float(m.group(3) or 60)) if m else None
+
+
+def pick_mode(o, w, h, r):
+    """(mode, how) for output o."""
+    exact = [m for m in o["modes"] if (m["w"], m["h"]) == (w, h)]
+    if exact:
+        best = min(exact, key=lambda m: (abs(m["r"] - r), -m["r"]))
+        return best, "exact" if round(best["r"]) == round(r) else "same size"
+    fb = parse_mode(CFG.get("STREAM_MODE_FALLBACK"))
+    if fb:
+        cand = [m for m in o["modes"] if (m["w"], m["h"]) == fb[:2]]
+        if cand:
+            return min(cand, key=lambda m: abs(m["r"] - fb[2])), "fallback"
+    aspect = [m for m in o["modes"] if m["w"] * h == m["h"] * w]
+    if aspect:
+        return max(aspect, key=lambda m: (m["w"] * m["h"], -abs(m["r"] - r))), "same aspect ratio"
+    return o["mode"] or (o["modes"][0] if o["modes"] else None), "current"
+
+
+def pick_output(outs, w, h, r):
+    want = CFG.get("DISPLAY_OUTPUT", "auto") or "auto"
+    if want != "auto":
+        for o in outs:
+            if o["name"] == want:
+                return o, "configured"
+        log(f"DISPLAY_OUTPUT={want} is not connected; choosing automatically")
+
+    def score(o):
+        sizes = [m for m in o["modes"] if (m["w"], m["h"]) == (w, h)]
+        exact = any(round(m["r"]) == round(r) for m in sizes)
+        return (0 if exact else 1 if sizes else 2, 0 if o["enabled"] else 1, o["priority"])
+    best = min(outs, key=score)
+    return best, ["has the exact mode", "has the resolution", "primary screen"][score(best)[0]]
+
+
+# ---------------------------------------------------------------- actions
+def save(outs):
+    os.makedirs(STATE_DIR, exist_ok=True)
+    tmp = SAVED + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump({"backend": BACKEND, "saved_at": int(time.time()),
+                   "outputs": [{k: v for k, v in o.items() if k != "modes"} for o in outs]}, f, indent=1)
+    os.replace(tmp, SAVED)
+
+
+def summary(outs):
+    return ", ".join(f"{o['name']}={'off' if not o['enabled'] else mode_str(o['mode']) + '+%d+%d' % (o['x'], o['y'])}"
+                     f"{' (primary)' if o['enabled'] and o['priority'] == 1 else ''}" for o in outs)
+
+
+def stream(w, h, r):
+    read, apply_stream, _ = BACKENDS[BACKEND]
+    outs = read()
+    if not outs:
+        log("no connected screens found"); return 1
+    if os.path.exists(SAVED):
+        log("a saved layout already exists (stream app restarted or not cleaned up); keeping it")
+    else:
+        save(outs)
+    keep, why = pick_output(outs, w, h, r)
+    mode, how = pick_mode(keep, w, h, r)
+    if mode is None:
+        log(f"{keep['name']} reports no modes"); return 1
+    single = CFG.get("STREAM_SINGLE_OUTPUT", "yes") != "no"
+    others = [o for o in outs if o is not keep and o["enabled"]] if single else []
+    apply_stream(keep, mode, others)
+    time.sleep(1)
+    after = read()
+    still_on = [o["name"] for o in after if o["enabled"] and o["name"] != keep["name"]] if single else []
+    log(f"streaming {keep['name']} ({why}) at {mode_str(mode)} ({how}; client asked {w}x{h}@{round(r)})"
+        + (f"; turned off {', '.join(o['name'] for o in others)}" if others else ""))
+    if still_on:
+        log(f"WARNING: could not turn off {', '.join(still_on)} - Sunshine may capture the wrong screen")
+    return 0
+
+
+def restore():
+    try:
+        saved = json.load(open(SAVED))
+    except FileNotFoundError:
+        return 0
+    except ValueError:
+        log(f"unreadable {SAVED}; removing it"); os.remove(SAVED); return 1
+    backend = saved.get("backend", BACKEND)
+    if backend not in BACKENDS:
+        return 0
+    read, _, apply_restore = BACKENDS[backend]
+    try:
+        live = read()
+    except (OSError, ValueError) as e:
+        log(f"cannot read the screen layout yet ({e}); keeping the saved one"); return 1
+    apply_restore(saved["outputs"], live)
+    time.sleep(1)
+    after = {o["name"]: o for o in read()}
+    missing = [o["name"] for o in saved["outputs"]
+               if o["enabled"] and o["name"] in after and not after[o["name"]]["enabled"]]
+    if missing:
+        log(f"WARNING: {', '.join(missing)} did not come back on; keeping the saved layout for the next try")
+        return 1
+    os.remove(SAVED)
+    log(f"restored layout: {summary(saved['outputs'])}")
+    return 0
+
+
+def status():
+    if BACKEND in BACKENDS:
+        try:
+            print("current: " + summary(BACKENDS[BACKEND][0]()))
+        except (OSError, ValueError) as e:
+            print(f"current: unreadable ({e})")
+    if os.path.exists(SAVED):
+        s = json.load(open(SAVED))
+        print(f"saved (restored after the stream): {summary(s['outputs'])}  [{time.ctime(s.get('saved_at', 0))}]")
+    else:
+        print("saved: none (no stream layout active)")
+    return 0
+
+
+def main(argv):
+    if not argv or argv[0] not in ("stream", "restore", "status"):
+        print(__doc__.split("\n\n")[0], file=sys.stderr); return 2
+    if argv[0] == "status":
+        return status()
+    if argv[0] == "restore":
+        return restore()
+    if BACKEND not in BACKENDS:
+        return 0
+    if len(argv) < 3:
+        print("usage: sunshine-display-layout stream W H [R]", file=sys.stderr); return 2
+    return stream(int(argv[1]), int(argv[2]), float(argv[3]) if len(argv) > 3 else 60.0)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except FileNotFoundError as e:
+        log(f"tool not found: {e.filename}"); sys.exit(0)

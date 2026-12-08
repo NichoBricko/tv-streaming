@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
-# sunshine-display-mode stream|restore|wake|current
+# sunshine-display-mode stream|restore|reapply|wake|current
 #
 # Sunshine prep command: switch the PC's display to the stream resolution when a
-# stream starts, and back to the previous mode when it ends.
+# stream starts, and back when it ends.
 #
-#   stream   remembers the current mode, then sets STREAM_MODE ("client" = the
-#            resolution/fps Moonlight requested: SUNSHINE_CLIENT_WIDTH/HEIGHT/FPS)
-#   restore  sets the remembered mode (or RESTORE_MODE from the config)
+#   stream   STREAM_MODE ("client" = the resolution/fps Moonlight requested:
+#            SUNSHINE_CLIENT_WIDTH/HEIGHT/FPS). With kscreen/wlr-randr/xrandr this
+#            is done by sunshine-display-layout: one screen on (the best one for
+#            that mode, or DISPLAY_OUTPUT), the others off, layout saved.
+#            With custom: runs DISPLAY_SET_CMD.
+#   restore  puts the saved layout back (custom: DISPLAY_RESTORE_CMD/RESTORE_MODE)
+#   reapply  sets the stream layout up again (Moonlight resume)
 #   wake     turns the display back on if it went to sleep (e.g. the desktop
 #            locked and the screen was powered down). Sunshine's KMS capture
 #            finds no screen while the outputs are off, and then fails with
@@ -21,7 +25,9 @@ CONFIG=${SOD_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/sunshine-on-demand/config
 [[ -r $CONFIG ]] && . "$CONFIG"
 BACKEND=${DISPLAY_BACKEND:-none}
 OUT=${DISPLAY_OUTPUT:-}
-STATE="${XDG_RUNTIME_DIR:-/tmp}/sunshine-display-mode.prev"
+STATE="${XDG_RUNTIME_DIR:-/tmp}/sunshine-display-mode.prev"          # marker: a stream app is active
+STREAM_STATE="${XDG_RUNTIME_DIR:-/tmp}/sunshine-display-mode.stream"  # WxH@R of that stream
+LAYOUT="$(dirname "$(readlink -f "$0")")/sunshine-display-layout"
 log() { echo "sunshine-display-mode: $*"; logger -t sunshine-display-mode -- "$*" 2>/dev/null || true; }
 
 # Print the output's current mode as WxH@R (refresh rounded to an integer)
@@ -90,13 +96,21 @@ case "${1:-}" in
   stream)
     wake_display || true
     [[ $BACKEND == none ]] && exit 0
-    prev=$(current_mode)
-    [[ -n $prev ]] && printf '%s\n' "$prev" > "$STATE"
     if [[ ${STREAM_MODE:-client} == client && -n ${SUNSHINE_CLIENT_WIDTH:-} ]]; then
       want="${SUNSHINE_CLIENT_WIDTH}x${SUNSHINE_CLIENT_HEIGHT}@${SUNSHINE_CLIENT_FPS:-60}"
     else
       want=${STREAM_MODE/client/${STREAM_MODE_FALLBACK:-}}
     fi
+    if [[ $BACKEND != custom ]]; then
+      # kscreen / wlr-randr / xrandr: one screen on during the stream (multi-monitor safe)
+      w=${want%%x*}; h=${want#*x}; h=${h%@*}; r=${want#*@}
+      printf '%s %s %s\n' "$w" "$h" "$r" > "$STREAM_STATE"      # for a Moonlight resume
+      : > "$STATE"                                               # "a stream app is active"
+      "$LAYOUT" stream "$w" "$h" "$r"
+      exit 0
+    fi
+    prev=$(current_mode)
+    printf '%s\n' "$prev" > "$STATE"
     if set_mode "$want" "${DISPLAY_SET_CMD:-}"; then
       log "switched $OUT to $want (was ${prev:-unknown})"
     elif [[ -n ${STREAM_MODE_FALLBACK:-} && $want != "$STREAM_MODE_FALLBACK" ]] \
@@ -108,12 +122,26 @@ case "${1:-}" in
     ;;
   restore)
     [[ $BACKEND == none ]] && exit 0
+    rm -f "$STREAM_STATE"
+    if [[ $BACKEND != custom ]]; then
+      rm -f "$STATE"
+      "$LAYOUT" restore
+      exit 0
+    fi
     mode=$(cat "$STATE" 2>/dev/null); rm -f "$STATE"
     mode=${mode:-${RESTORE_MODE:-}}
     [[ -n $mode ]] || { log "no mode to restore"; exit 0; }
     tmpl=${DISPLAY_RESTORE_CMD:-${DISPLAY_SET_CMD:-}}
     if set_mode "$mode" "$tmpl"; then log "restored $OUT to $mode"; else log "could not restore $OUT to $mode"; fi
     ;;
+  reapply)
+    # Moonlight "resume" doesn't rerun the app's prep commands: if a stream app is
+    # active but its screen layout was already undone, set it up again.
+    [[ -r $STREAM_STATE && $BACKEND != custom && $BACKEND != none ]] || exit 0
+    [[ -e ${XDG_STATE_HOME:-$HOME/.local/state}/sunshine-on-demand/display-layout.json ]] && exit 0  # still set up
+    read -r w h r < "$STREAM_STATE"
+    "$LAYOUT" stream "$w" "$h" "$r"
+    ;;
   current) current_mode ;;
-  *) echo "usage: $0 stream|restore|wake|current" >&2; exit 2 ;;
+  *) echo "usage: $0 stream|restore|reapply|wake|current" >&2; exit 2 ;;
 esac

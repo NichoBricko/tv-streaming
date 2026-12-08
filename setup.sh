@@ -154,7 +154,7 @@ cmd_configure() {
   say "Detected"
   info "Sunshine unit:    ${D_SUNSHINE_UNIT:-NOT FOUND (install Sunshine first)}  flatpak=$D_SUNSHINE_FLATPAK"
   info "Firewall:         $D_FIREWALL"
-  info "Display:          backend=$D_BACKEND output=${D_OUTPUT:-?} current=${D_MODE:-?}"
+  info "Display:          backend=$D_BACKEND primary=${D_OUTPUT:-?} current=${D_MODE:-?} (stream screen: chosen per stream, DISPLAY_OUTPUT=auto)"
   info "Steam:            ${D_STEAM:-not found}"
   info "Wake-on-LAN NIC:  ${D_IFACE:-?} ${D_MAC:-?} (NetworkManager: ${D_NM:-none})"
   info "Encoder/capture:  ${D_ENCODER:-auto}/${D_CAPTURE:-auto} adapter=${D_ADAPTER:-auto} setcap=$D_SETCAP"
@@ -164,7 +164,7 @@ cmd_configure() {
 
   local wol=yes; [[ -z $D_MAC || $D_IFACE_WIFI == yes ]] && wol=no
   CFG_CLIENT_IP=$client_ip CFG_UNIT=${D_SUNSHINE_UNIT:-app-dev.lizardbyte.app.Sunshine.service} \
-  CFG_FIREWALL=$D_FIREWALL CFG_BACKEND=$D_BACKEND CFG_OUTPUT=$D_OUTPUT CFG_MODE=$D_MODE \
+  CFG_FIREWALL=$D_FIREWALL CFG_BACKEND=$D_BACKEND CFG_OUTPUT=auto CFG_MODE=$D_MODE \
   CFG_STEAM=${D_STEAM:-steam} CFG_APP_OPEN=${D_APP_OPEN:-steam steam://open/bigpicture} \
   CFG_IFACE=$D_IFACE CFG_MAC=$D_MAC CFG_NM=$D_NM CFG_WOL=$wol CFG_BLOCK_CTRL=$D_BLOCK_CTRL \
   CFG_ENCODER=$D_ENCODER CFG_CAPTURE=$D_CAPTURE CFG_ADAPTER=$D_ADAPTER CFG_SETCAP=$D_SETCAP \
@@ -324,12 +324,13 @@ install_user() {
   # Every Sunshine start also runs the health check (restarts it if it found no
   # display/encoder, e.g. right after resume from sleep).
   local dropin="$UNIT_DIR/$SUNSHINE_UNIT.d/sunshine-on-demand.conf"
-  if [[ $DRY == yes ]]; then info "[dry-run] write $dropin (Wants=sunshine-healthcheck.service, ExecStartPre=display wake)"
+  if [[ $DRY == yes ]]; then info "[dry-run] write $dropin (Wants=sunshine-healthcheck.service, ExecStartPre=display wake + layout restore)"
   else
     mkdir -p "${dropin%/*}"
     # ExecStartPre: wake the display first - with the screen asleep (locked
-    # desktop), Sunshine's capture finds no output and fails.
-    printf '# written by sunshine-on-demand setup.sh\n[Unit]\nWants=sunshine-healthcheck.service\n[Service]\nExecStartPre=-%s/sunshine-display-mode wake\n' "$BIN_DIR" > "$dropin"
+    # desktop), Sunshine's capture finds no output and fails. Then put back a
+    # multi-monitor layout a crashed/killed stream left behind (no-op otherwise).
+    printf '# written by sunshine-on-demand setup.sh\n[Unit]\nWants=sunshine-healthcheck.service\n[Service]\nExecStartPre=-%s/sunshine-display-mode wake\nExecStartPre=-%s/sunshine-display-layout restore\n' "$BIN_DIR" "$BIN_DIR" > "$dropin"
     info "wrote $dropin"
   fi
   run systemctl --user daemon-reload
@@ -609,8 +610,10 @@ cmd_status() {
   if [[ -s $SYS_STATE/clients ]]; then
     while read -r m i t; do info "$m  $i  $(date -d "@$t" '+%F %R' 2>/dev/null)"; done < "$SYS_STATE/clients"
   else info "none yet - learned at the first stream (used to recognise the TV at boot)"; fi
+  say "Screens (DISPLAY_OUTPUT=${DISPLAY_OUTPUT:-auto})"
+  "$BIN_DIR/sunshine-display-layout" status 2>/dev/null | sed 's/^/   /' || true
   say "Last events"
-  journalctl --user -t sunshine-tv-session -t sunshine-on-demand -t sunshine-session-lock -t sunshine-steam-reset -t sunshine-display-mode -n 6 --no-pager -o short 2>/dev/null | sed 's/^/   /'
+  journalctl --user -t sunshine-tv-session -t sunshine-on-demand -t sunshine-session-lock -t sunshine-steam-reset -t sunshine-display-mode -t sunshine-display-layout -n 6 --no-pager -o short 2>/dev/null | sed 's/^/   /'
   journalctl -u sunshine-tv-autologin -u sunshine-tv-clientcheck -u sunshine-tv-wake -b --no-pager -o cat 2>/dev/null | grep -E 'wake-up type|wake:|client-check:' | tail -4 | sed 's/^/   /' || true
   journalctl -u sunshine-wol -n 3 --no-pager -o cat 2>/dev/null | grep -v -e '^Starting' -e '^Finished' | sed 's/^/   /' || true
 }
@@ -631,7 +634,9 @@ cmd_report() {
     journalctl -b "$boot" --no-pager -o short-iso 2>/dev/null | grep -E 'systemd-logind.*(New|Removed) session|PM: suspend (entry|exit)|System is (powering|rebooting)'
     echo; echo "## User: TV session and helpers"
     journalctl --user -b "$boot" --no-pager -o short-iso -t sunshine-tv-session -t sunshine-on-demand -t sunshine-session-lock \
-      -t sunshine-display-mode -t sunshine-steam-reset -t sunshine-idle-stop -t sunshine-open-app 2>/dev/null
+      -t sunshine-display-mode -t sunshine-display-layout -t sunshine-steam-reset -t sunshine-idle-stop -t sunshine-open-app 2>/dev/null
+    echo; echo "## Screens"
+    "$BIN_DIR/sunshine-display-layout" status 2>/dev/null || true
     echo; echo "## Firewall: blocked connections to Sunshine's ports (FIREWALL_SCOPE=${FIREWALL_SCOPE:-lan})"
     journalctl -k -b "$boot" --no-pager -o cat 2>/dev/null | grep -E 'BLOCK|REJECT|DROP' \
       | grep -oE 'SRC=[0-9.]+ .*DPT=(4798[4-9]|4799[0-9]|4800[0-9]|48010)\b' | grep -oE 'SRC=[0-9.]+|DPT=[0-9]+' | paste -d' ' - - | sort | uniq -c | sort -rn | head
@@ -656,7 +661,10 @@ cmd_uninstall() {
   run systemctl --user disable --now sunshine-idle-stop.timer 2>/dev/null || true
   run systemctl --user disable sunshine-login.service 2>/dev/null || true
   local f
-  if [[ $DRY == no ]]; then "$BIN_DIR/sunshine-on-demand" cleanup 2>/dev/null || true; fi
+  if [[ $DRY == no ]]; then
+    "$BIN_DIR/sunshine-on-demand" cleanup 2>/dev/null || true
+    "$BIN_DIR/sunshine-display-layout" restore 2>/dev/null || true
+  fi
   for f in "$REPO"/bin/*; do
     if [[ -L $BIN_DIR/$(basename "$f") ]]; then run rm "$BIN_DIR/$(basename "$f")"; fi
   done
