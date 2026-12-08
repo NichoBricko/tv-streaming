@@ -67,6 +67,9 @@ stream_connected() {
 
 desk_return() {
   stream_connected && return 0                 # someone is streaming; leave it
+  # a stream that is just starting isn't "connected" yet: leave its layout alone
+  local layout=${XDG_STATE_HOME:-$HOME/.local/state}/sunshine-on-demand/display-layout.json
+  [[ -e $layout ]] && (( $(date +%s) - $(stat -c %Y "$layout") < ${DESK_RETURN_GRACE:-20} )) && return 0
   "$BIN/sunshine-cursor" restore
   "$BIN/sunshine-display-layout" restore
 }
