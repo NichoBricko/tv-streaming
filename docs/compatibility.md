@@ -11,6 +11,7 @@
 | Wake from power-off | ✅ | 🟡 | 🟡 | 🟡 | 🛠 (Fast Startup off) | ❌ |
 | One-press cold boot (TV session) | ✅ | ❌ needs KWin | ❌ needs KWin | ❌ needs KWin | ❌ ([alternatives](windows.md#login-after-a-cold-boot)) | ❌ |
 | Display switches to TV resolution | ✅ kscreen | 🛠 your command (`gdctl`…) | 🟡 wlr-randr | 🟡 xrandr | 🛠 Sunshine display settings / Apollo | ❌ |
+| Several monitors: one screen on while streaming, layout restored | ✅ kscreen | 🛠 your command (`gdctl set` turns off unlisted monitors) | 🟡 wlr-randr | 🟡 xrandr | 🛠 Sunshine display settings / Apollo virtual display | ❌ |
 | Unlock for stream / relock after | ✅ | 🟡 (logind) | 🟡 depends on locker | 🟡 depends on locker | ❌ | ❌ |
 | Steam window fix after stream | ✅ | 🟡 | 🟡 | 🟡 | not needed | ❌ |
 | Firewall limited to the local network (TV identified by pairing) | ✅ ufw | 🟡 ufw/firewalld | 🟡 | 🟡 | 🛠 PowerShell | ❌ |

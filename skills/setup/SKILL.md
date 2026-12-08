@@ -102,7 +102,7 @@ Recommend: Steam → Settings → Interface → **"Scale text and icons to match
 
 ## 7. Test with the user, in order
 1. **Wake while awake:** `sunshine-on-demand stop`, then Wake in Moonlight → online within ~10–20 s.
-2. **Stream** Steam Big Picture → the display switches, the controller works → quit → the display is restored.
+2. **Stream** Steam Big Picture → the display switches (with several monitors: only one stays on, `sunshine-display-layout status`), the controller works → quit → the display layout is restored.
 3. **Wake from sleep.**
 4. **Cold boot** (TV session): shut down, then press Wake once and wait. Expect the locked TV session ~15 s after power-on. Then the **power button with the TV off** → the normal login screen.
 

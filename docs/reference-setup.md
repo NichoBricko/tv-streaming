@@ -5,7 +5,7 @@
 | OS / desktop | CachyOS (Arch-based), kernel 7.3, **KDE Plasma 6 on Wayland**, systemd 262 |
 | CPU / GPU | AMD Ryzen 7 9800X3D (iGPU unused) / **AMD Radeon RX 9070 XT**, Mesa radeonsi |
 | Motherboard | ASUS PRIME B850M-F WIFI: Realtek r8169 Ethernet, Realtek RTL8851BE Wi-Fi + RTL8851BU Bluetooth |
-| Monitor | Acer VG240Y V, 1920x1080 @ 165 Hz (accepts a 3840x2160 @ 60 signal and downscales it) |
+| Monitors | Philips 27M2N6501L, 2560x1440 @ 240 Hz, HDR, DisplayPort (primary) + Acer VG240Y V, 1920x1080 @ 165 Hz over HDMI (accepts a 3840x2160 @ 60 signal and downscales it, so it is the screen kept on for 4K streams) |
 | TV | LG 55NANO766QA, webOS 22, 100 Mb/s Ethernet |
 | Client | Moonlight TV 1.6.36, sideloaded via Developer Mode; 4K60, **60 Mbps, HEVC, decoder NDL** |
 | Controller | Xbox Series X\|S, Bluetooth to the PC |

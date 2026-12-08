@@ -63,7 +63,7 @@ Client setup per TV: [tv-clients.md](tv-clients.md).
 
 **Encoder:** automatic. Force it only if needed: `vaapi` (AMD/Intel), `nvenc` (NVIDIA). With an iGPU + dGPU, set `SUNSHINE_ADAPTER` to the dGPU's render node (`ls -l /dev/dri/by-path`).
 
-If your monitor doesn't accept the stream resolution, set `STREAM_MODE` to a mode it supports (the TV upscales), or use `DISPLAY_BACKEND="none"`.
+With **several monitors**, only one stays on during a stream (`DISPLAY_OUTPUT="auto"` picks the one that has the client's resolution, else your primary; set a connector name such as `"HDMI-A-1"` to force one). If no monitor has the stream resolution, the closest mode with the same aspect ratio is used and Sunshine scales; or set `STREAM_MODE` to a mode it supports (the TV upscales), or use `DISPLAY_BACKEND="none"`.
 
 ## Everyday use and uninstall
 - **Play:** on the TV, open Moonlight → your PC → **Wake** if it's offline → **Steam Big Picture**. Quit the stream when done.
