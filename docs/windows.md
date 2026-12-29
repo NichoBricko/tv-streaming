@@ -2,6 +2,8 @@
 
 > **Status:** this project's automation is Linux-only. This guide is the Windows equivalent of each feature, assembled from Sunshine/Apollo docs and community reports. **None of it has been tested by this project yet.** Reports are welcome. The Claude Code plugin walks you through these steps; it gives you each admin command to run, because it can't elevate itself.
 
+> **Dual boot (Linux + Windows on one PC)?** Starting Windows from the TV is being built: see [windows-handoff.md](windows-handoff.md).
+
 ## What's the same, what's different
 | Feature | Linux (this project) | Windows |
 |---|---|---|
