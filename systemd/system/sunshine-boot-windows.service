@@ -1,0 +1,8 @@
+[Unit]
+Description=Restart into Windows once (Moonlight tile "Steam on Windows")
+
+[Service]
+# Started by sunshine-boot-windows (user), allowed by 49-sunshine-boot-windows.rules
+Type=oneshot
+EnvironmentFile=/etc/sunshine-on-demand.env
+ExecStart=/usr/local/lib/sunshine-on-demand/sunshine-boot-windows restart

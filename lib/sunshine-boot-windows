@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# sunshine-boot-windows check|restart|identity <sunshine config dir>
+#
+# System side of the "Steam on Windows" tile (dual boot, UEFI only).
+#
+#   check     is there exactly one Windows entry in the firmware, and is its disk
+#             there? Changes nothing, needs no root.
+#   restart   (root, sunshine-boot-windows.service) restart into Windows ONCE:
+#             leave a "started from the TV" note on Windows' EFI partition, set
+#             the firmware's one-time BootNext, check that it was stored, reboot.
+#             If any step fails, everything is undone and the PC stays on. The
+#             normal boot order is never changed, so the next start is Linux again.
+#   identity  (root, setup.sh windows-identity) copy this Sunshine's ID, paired
+#             clients and key to Windows' EFI partition, so both systems are one
+#             PC in Moonlight. windows/setup.ps1 imports and deletes them there.
+#
+# The service passes no arguments of the caller's choosing; the Windows partition
+# is taken from the firmware entry itself.
+
+set -u
+export LC_ALL=C
+ENV_FILE=${SOD_ENV:-/etc/sunshine-on-demand.env}
+if [[ -z ${WINDOWS_BOOT_LABEL:-} && -r $ENV_FILE ]]; then
+  WINDOWS_BOOT_LABEL=$(sed -nE 's/^WINDOWS_BOOT_LABEL="?([^"]*)"?$/\1/p' "$ENV_FILE" | tail -1)
+fi
+LABEL=${WINDOWS_BOOT_LABEL:-Windows Boot Manager}
+RUN=${SOD_RUN:-/run}
+PARTS=${SOD_PARTS:-/dev/disk/by-partuuid}
+NOTE_DIR=EFI/sunshine-on-demand
+log() { echo "sunshine-boot-windows: $*"; }
+die() { log "$*" >&2; exit 1; }
+
+# -> ENTRY (e.g. 0000) and PART (its EFI partition)
+find_windows() {
+  local line rest found=()
+  command -v efibootmgr >/dev/null || die "efibootmgr is not installed"
+  while IFS= read -r line; do
+    [[ $line =~ ^Boot([0-9A-Fa-f]{4})\*?[[:space:]]+(.*)$ ]] || continue
+    rest=${BASH_REMATCH[2]}
+    # "<label><tab>HD(1,GPT,<partition id>,..." - the label must match exactly
+    [[ ${rest%%$'\t'*} == "$LABEL" ]] && found+=("${BASH_REMATCH[1]} $rest")
+  done < <(efibootmgr 2>/dev/null)
+  (( ${#found[@]} == 1 )) || die "expected one '$LABEL' entry in the firmware, found ${#found[@]} (see: efibootmgr)"
+  ENTRY=${found[0]%% *}
+  [[ ${found[0]} =~ HD\([0-9]+,GPT,([0-9A-Fa-f-]{36}), ]] || die "entry $ENTRY doesn't point to a disk partition"
+  PART=$PARTS/${BASH_REMATCH[1],,}
+  [[ -e $PART ]] || die "the Windows disk of entry $ENTRY isn't there"
+}
+
+MNT=""
+mount_esp() {
+  MNT=$(mktemp -d "$RUN/sunshine-boot-windows.XXXXXX") || die "no temporary folder"
+  mount -t vfat -o rw,nosuid,nodev,noexec,umask=0077 "$PART" "$MNT" || { rmdir "$MNT"; MNT=""; return 1; }
+}
+umount_esp() {
+  [[ -n $MNT ]] || return 0
+  sync; umount "$MNT" && rmdir "$MNT" && MNT=""
+}
+trap umount_esp EXIT
+
+undo() {
+  efibootmgr -q -N >/dev/null 2>&1
+  if mount_esp; then rm -f "$MNT/$NOTE_DIR/tv-start"; umount_esp; fi
+}
+
+restart() {
+  find_windows
+  mount_esp || die "couldn't open Windows' EFI partition; not restarting"
+  if ! { mkdir -p "$MNT/$NOTE_DIR" && date +%s > "$MNT/$NOTE_DIR/tv-start"; } || ! umount_esp; then
+    undo; die "couldn't leave the note for Windows; not restarting"
+  fi
+  efibootmgr -q -n "$ENTRY" >/dev/null 2>&1
+  if ! efibootmgr 2>/dev/null | grep -qix "BootNext: $ENTRY"; then
+    undo; die "the firmware didn't store the one-time start; not restarting"
+  fi
+  log "restarting into '$LABEL' (Boot$ENTRY) once"
+  systemctl reboot || { undo; die "the system refused to restart"; }
+}
+
+identity() {
+  local src=${1:-} dst f
+  [[ -r $src/sunshine_state.json && -r $src/credentials/cacert.pem && -r $src/credentials/cakey.pem ]] \
+    || die "no Sunshine identity in '$src' (pair the TV with this PC first)"
+  find_windows
+  mount_esp || die "couldn't open Windows' EFI partition"
+  dst=$MNT/$NOTE_DIR/identity
+  mkdir -p "$dst" || die "couldn't write to Windows' EFI partition"
+  # only the ID and the paired clients: the web UI login stays on this system
+  python3 -I - "$src/sunshine_state.json" "$dst/sunshine_state.json" <<'PY' || die "couldn't read sunshine_state.json"
+import json, sys
+root = json.load(open(sys.argv[1]))["root"]
+json.dump({"root": {k: root[k] for k in ("uniqueid", "named_devices")}}, open(sys.argv[2], "w"), indent=4)
+PY
+  for f in cacert.pem cakey.pem; do cp "$src/credentials/$f" "$dst/$f" || die "couldn't copy $f"; done
+  umount_esp || die "couldn't close Windows' EFI partition"
+  log "identity copied; windows/setup.ps1 imports it and deletes the copy"
+}
+
+case "${1:-}" in
+  check)    find_windows; log "Windows is entry Boot$ENTRY" ;;
+  restart)  restart ;;
+  identity) identity "${2:-}" ;;
+  *) echo "usage: $0 check|restart|identity <sunshine config dir>" >&2; exit 2 ;;
+esac

@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# sunshine-boot-windows check|run
+#
+# The "Steam on Windows" tile (dual boot).
+#
+#   check  first "do" step: refuse (Moonlight shows an error, nothing changes) if
+#          a game is running or Windows can't be found
+#   run    the tile's main command: restart into Windows once. Sunshine ends the
+#          stream when it exits, so a cancelled restart returns the TV to
+#          Moonlight; and quitting the stream stops it.
+#
+# Never loses open work: on a normal desktop every app is asked to close, and if
+# one is still open after CLOSE_APPS_SECONDS (e.g. "Save changes?") the restart is
+# cancelled. Plasma's own restart isn't used, because it force-closes apps after
+# 2 minutes. The screen is locked first, so the TV never shows the desktop.
+# (KWin's "Logging out anyway in 2 minutes" notice may appear at the PC; it doesn't
+# apply here - nothing is logged out.)
+
+set -u
+CONFIG=${SOD_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/sunshine-on-demand/config.env}
+# shellcheck source=/dev/null
+[[ -r $CONFIG ]] && . "$CONFIG"
+read -r -a STEAM <<< "${STEAM_CMD:-steam}"
+BIN=$(dirname "$(readlink -f "$0")")
+LIB=${SOD_BOOT_LIB:-/usr/local/lib/sunshine-on-demand/sunshine-boot-windows}
+RUN=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+UNIT=sunshine-boot-windows.service
+log() { echo "sunshine-boot-windows: $*"; logger -t sunshine-boot-windows -- "$*" 2>/dev/null || true; }
+cancel() {
+  log "not restarting into Windows: $*"
+  notify-send -a Sunshine -i dialog-warning "Didn't restart into Windows" "$*" 2>/dev/null || true
+  exit 1
+}
+
+check() {
+  local out
+  "$BIN/sunshine-steam-reset" --game-running && cancel "a game is still running"
+  [[ -x $LIB ]] || cancel "the system part isn't installed (setup.sh install --system)"
+  out=$("$LIB" check 2>&1) || cancel "${out#sunshine-boot-windows: }"
+}
+
+steam_running() { pgrep -x steam >/dev/null || pgrep -f 'com.valvesoftware.Steam' >/dev/null; }
+
+# Names of open X11 windows other than Steam's (KWin's closeWaylandWindows skips
+# X11 apps). Fails if they can't be listed.
+x11_apps() {
+  local list id
+  [[ -n ${DISPLAY:-} ]] || return 0          # no X server, no X11 apps
+  list=$(xprop -root _NET_CLIENT_LIST 2>/dev/null) || return 1
+  for id in $(grep -oE '0x[0-9a-f]+' <<< "$list"); do
+    xprop -id "$id" WM_CLASS 2>/dev/null | sed -nE 's/.*"([^"]*)"$/\1/p'
+  done | grep -viE '^steam' | sort -u | paste -sd, -
+}
+
+close_apps() {
+  local session reply open
+  session=$(loginctl show-user "$(id -un)" -p Display --value 2>/dev/null)
+  [[ -n $session ]] || cancel "no desktop session found"
+  loginctl lock-session "$session"
+  for _ in $(seq 1 25); do
+    [[ $(loginctl show-session "$session" -p LockedHint --value 2>/dev/null) == yes ]] && break
+    sleep 0.2
+  done
+
+  # Replies "b true" once all windows have closed; no reply within our limit = one is still open
+  reply=$(busctl --user --timeout="${CLOSE_APPS_SECONDS:-60}" call org.kde.KWin /Session \
+          org.kde.KWin.Session closeWaylandWindows 2>/dev/null)
+  [[ $reply == "b true" ]] || cancel "an app didn't close (unsaved work?)"
+  open=$(x11_apps) || cancel "couldn't check for open X11 apps (is xprop installed?)"
+  [[ -z $open ]] || cancel "still open: $open"
+
+  if steam_running; then
+    "${STEAM[@]}" -shutdown >/dev/null 2>&1
+    for _ in $(seq 1 30); do steam_running || break; sleep 1; done
+  fi
+}
+
+run() {
+  check
+  if [[ -e $RUN/sunshine-tv-session ]]; then log "TV session: restarting into Windows"
+  else
+    close_apps
+    "$BIN/sunshine-steam-reset" --game-running && cancel "a game was started meanwhile"
+    log "all apps closed; restarting into Windows"
+  fi
+  systemctl start "$UNIT" || cancel "the system part failed (see: journalctl -u $UNIT)"
+  sleep 60                                  # keep the stream until the PC goes down
+}
+
+case "${1:-}" in
+  check) check ;;
+  run)   run ;;
+  *) echo "usage: $0 check|run" >&2; exit 2 ;;
+esac

@@ -5,6 +5,7 @@
 #   ./setup.sh install   [--user|--system] [--dry-run] apply config.env
 #   ./setup.sh setcap    [--dry-run]                  (re)grant Sunshine KMS capture caps
 #   ./setup.sh extra <lg-webos-devmode|rdr2-epic-heroic> [--dry-run]
+#   ./setup.sh windows-identity                       dual boot: let Windows' Sunshine appear as this same PC
 #   ./setup.sh status                                 show what's installed / running
 #   ./setup.sh report [BOOT]                          collect all logs of a boot (0 = current, -1 = previous)
 #   ./setup.sh uninstall [--dry-run]                  remove everything this installed
@@ -57,6 +58,8 @@ load_config() {
     die "WAKE_ON_LAN=yes needs a valid WOL_MAC (aa:bb:cc:dd:ee:ff) in config.env"
   fi
   SUNSHINE_FLATPAK=${SUNSHINE_FLATPAK:-no}
+  WINDOWS_TILE=${WINDOWS_TILE:-no}; WINDOWS_APP_NAME=${WINDOWS_APP_NAME:-Steam on Windows}
+  WINDOWS_BOOT_LABEL=${WINDOWS_BOOT_LABEL:-Windows Boot Manager}
   TV_SESSION=${TV_SESSION:-no}; TV_AUTOLOGIN=${TV_AUTOLOGIN:-auto}
   TV_WAKE_TYPES=${TV_WAKE_TYPES:-LAN Remote,PCI PME#}; TV_CLIENT_CHECK_SECONDS=${TV_CLIENT_CHECK_SECONDS:-60}
 }
@@ -127,6 +130,10 @@ for o in json.load(sys.stdin):
     has nmcli && D_NM=$(nmcli -t -f NAME,DEVICE connection show --active 2>/dev/null | awk -F: -v d="$D_IFACE" '$2==d{print $1; exit}')
   fi
 
+  # Dual boot: exactly one Windows entry in the firmware
+  D_WINDOWS=no
+  "$REPO/lib/sunshine-boot-windows" check >/dev/null 2>&1 && D_WINDOWS=yes
+
   # Keep choices already made in sunshine.conf
   D_ENCODER=$(sunshine_conf_get encoder); D_CAPTURE=$(sunshine_conf_get capture)
   D_ADAPTER=$(sunshine_conf_get adapter_name)
@@ -158,6 +165,7 @@ cmd_configure() {
   info "Steam:            ${D_STEAM:-not found}"
   info "Wake-on-LAN NIC:  ${D_IFACE:-?} ${D_MAC:-?} (NetworkManager: ${D_NM:-none})"
   info "Encoder/capture:  ${D_ENCODER:-auto}/${D_CAPTURE:-auto} adapter=${D_ADAPTER:-auto} setcap=$D_SETCAP"
+  info "Windows:          tile \"Steam on Windows\"=$D_WINDOWS (dual boot)"
   [[ $D_BACKEND == custom ]] && warn "GNOME: set DISPLAY_SET_CMD/DISPLAY_RESTORE_CMD in config.env (see README) or DISPLAY_BACKEND=none"
   [[ $D_IFACE_WIFI == yes ]] && warn "$D_IFACE is Wi-Fi - Wake-on-LAN over Wi-Fi rarely works; use Ethernet or set WAKE_ON_LAN=no"
   [[ -z $D_STEAM ]] && warn "Steam not found - set APP_NAME/APP_OPEN_CMD for the app you want to stream"
@@ -168,7 +176,7 @@ cmd_configure() {
   CFG_STEAM=${D_STEAM:-steam} CFG_APP_OPEN=${D_APP_OPEN:-steam steam://open/bigpicture} \
   CFG_IFACE=$D_IFACE CFG_MAC=$D_MAC CFG_NM=$D_NM CFG_WOL=$wol CFG_BLOCK_CTRL=$D_BLOCK_CTRL \
   CFG_ENCODER=$D_ENCODER CFG_CAPTURE=$D_CAPTURE CFG_ADAPTER=$D_ADAPTER CFG_SETCAP=$D_SETCAP \
-  CFG_FLATPAK=$D_SUNSHINE_FLATPAK \
+  CFG_FLATPAK=$D_SUNSHINE_FLATPAK CFG_WINDOWS=$D_WINDOWS \
   python3 -I - "$REPO/config.env.example" "$CONFIG_SRC" <<'EOF'
 import os, re, shlex, sys
 src, dst = sys.argv[1:3]
@@ -181,7 +189,7 @@ values = {
     "WAKE_ON_LAN": e["CFG_WOL"], "NM_CONNECTION": e["CFG_NM"],
     "SUNSHINE_ENCODER": e["CFG_ENCODER"], "SUNSHINE_CAPTURE": e["CFG_CAPTURE"],
     "SUNSHINE_ADAPTER": e["CFG_ADAPTER"], "SETCAP": e["CFG_SETCAP"],
-    "SUNSHINE_FLATPAK": e["CFG_FLATPAK"],
+    "SUNSHINE_FLATPAK": e["CFG_FLATPAK"], "WINDOWS_TILE": e["CFG_WINDOWS"],
 }
 for k, env in (("DISPLAY_OUTPUT", "CFG_OUTPUT"), ("RESTORE_MODE", "CFG_MODE"),
                ("WOL_IFACE", "CFG_IFACE"), ("WOL_MAC", "CFG_MAC")):
@@ -258,9 +266,10 @@ EOF
 configure_apps_json() {
   local f=$SUN_DIR/apps.json
   backup "$f"
-  if [[ $DRY == yes ]]; then info "[dry-run] apps.json: app '$APP_NAME'$( [[ $REMOVE_DESKTOP_APP == yes ]] && echo ', remove Desktop')"; return; fi
+  if [[ $DRY == yes ]]; then info "[dry-run] apps.json: app '$APP_NAME'$( [[ $WINDOWS_TILE == yes ]] && echo ", '$WINDOWS_APP_NAME'")$( [[ $REMOVE_DESKTOP_APP == yes ]] && echo ', remove Desktop')"; return; fi
   APP_NAME=$APP_NAME APP_OPEN_CMD=$APP_OPEN_CMD BIN=$BIN_DIR INHIBIT=$INHIBIT_SLEEP UNLOCK=$UNLOCK_FOR_STREAM \
   BACKEND=$DISPLAY_BACKEND REMOVE_DESKTOP=$REMOVE_DESKTOP_APP FLATPAK=$SUNSHINE_FLATPAK HIDE_CURSOR=${HIDE_CURSOR:-yes} \
+  WINDOWS_TILE=$WINDOWS_TILE WINDOWS_APP_NAME=$WINDOWS_APP_NAME \
   python3 -I - "$f" <<'EOF'
 import json, os, sys
 path = sys.argv[1]; e = os.environ; b = e["BIN"]
@@ -286,18 +295,28 @@ if e["HIDE_CURSOR"] == "yes":
 if e["BACKEND"] != "none":
     prep.append({"do": f"{b}/sunshine-display-mode stream", "undo": f"{b}/sunshine-display-mode restore"})
 detached = [f"setsid {b}/sunshine-open-app"]
+# Dual boot: "check" refuses the launch, "run" restarts into Windows (or gives up,
+# which ends the stream)
+win_prep = [{"do": f"{b}/sunshine-boot-windows check", "undo": ""}]
+if e["BACKEND"] != "none":
+    win_prep.append({"do": f"{b}/sunshine-display-mode wake", "undo": ""})
+win_cmd = f"{b}/sunshine-boot-windows run"
 if e["FLATPAK"] == "yes":
     # Flatpak Sunshine runs commands inside its sandbox; run them on the host instead
     host = lambda c: f"flatpak-spawn --host {c}" if c else c
     prep = [{"do": host(x["do"]), "undo": host(x["undo"])} for x in prep]
     detached = [host(c) for c in detached]
+    win_prep = [{"do": host(x["do"]), "undo": ""} for x in win_prep]
+    win_cmd = host(win_cmd)
 app = {"name": e["APP_NAME"], "prep-cmd": prep, "detached": detached}
 if "bigpicture" in e["APP_OPEN_CMD"]:
     app["image-path"] = "steam.png"
 apps = [a for a in data.get("apps", []) if a.get("name") != e["APP_NAME"]]
 if e["REMOVE_DESKTOP"] == "yes":
     apps = [a for a in apps if a.get("name") != "Desktop"]
-data["apps"] = [app] + apps
+apps = [a for a in apps if "sunshine-boot-windows run" not in a.get("cmd", "")]
+windows = {"name": e["WINDOWS_APP_NAME"], "prep-cmd": win_prep, "cmd": win_cmd, "auto-detach": False}
+data["apps"] = [app] + ([windows] if e["WINDOWS_TILE"] == "yes" else []) + apps
 json.dump(data, open(path, "w"), indent=2)
 open(path, "a").write("\n")
 EOF
@@ -448,12 +467,40 @@ install_input_watch() {
   fi
 }
 
+# Dual boot: the service behind the "Steam on Windows" tile, and permission for you to start it.
+POLKIT_RULE=/etc/polkit-1/rules.d/49-sunshine-boot-windows.rules
+install_windows_tile() {
+  if [[ $WINDOWS_TILE != yes ]]; then
+    [[ -e /etc/systemd/system/sunshine-boot-windows.service ]] && remove_windows_tile
+    return 0
+  fi
+  say "Tile '$WINDOWS_APP_NAME': restart into Windows once"
+  "$REPO/lib/sunshine-boot-windows" check | sed 's/^/   /' || warn "Windows not found - the tile will refuse to start"
+  sudo_run install -D -m 755 "$REPO/lib/sunshine-boot-windows" "$SYS_LIB/sunshine-boot-windows"
+  sudo_run install -m 644 "$REPO/systemd/system/sunshine-boot-windows.service" /etc/systemd/system/sunshine-boot-windows.service
+  render_unit "$REPO/systemd/system/49-sunshine-boot-windows.rules.in" "$POLKIT_RULE"
+  sudo_run systemctl daemon-reload
+}
+
+remove_windows_tile() {
+  say "Removing the Windows tile's service"
+  sudo_run rm -f "$POLKIT_RULE" /etc/systemd/system/sunshine-boot-windows.service "$SYS_LIB/sunshine-boot-windows"
+  sudo_run systemctl daemon-reload
+}
+
+cmd_windows_identity() {
+  load_config
+  say "Copying this Sunshine's ID, paired clients and key to Windows' EFI partition"
+  warn "whoever has these files can pose as this PC; windows/setup.ps1 deletes them after importing"
+  sudo_run env WINDOWS_BOOT_LABEL="$WINDOWS_BOOT_LABEL" "$REPO/lib/sunshine-boot-windows" identity "$SUN_DIR"
+}
+
 install_system() {
   say "System units (sudo)"
   local tmp; tmp=$(mktemp)
-  printf 'WOL_MAC=%s\nCLIENT_IP="%s"\nSUNSHINE_UNIT=%s\nSOD_USER=%s\nTV_AUTOLOGIN=%s\nTV_WAKE_TYPES="%s"\nTV_CLIENT_CHECK_SECONDS=%s\nSTREAM_IFACE=%s\nSTREAM_PACING_MBIT=%s\nFIREWALL_SCOPE=%s\nSOD_BIN=%s\n' \
+  printf 'WOL_MAC=%s\nCLIENT_IP="%s"\nSUNSHINE_UNIT=%s\nSOD_USER=%s\nTV_AUTOLOGIN=%s\nTV_WAKE_TYPES="%s"\nTV_CLIENT_CHECK_SECONDS=%s\nSTREAM_IFACE=%s\nSTREAM_PACING_MBIT=%s\nFIREWALL_SCOPE=%s\nSOD_BIN=%s\nWINDOWS_BOOT_LABEL="%s"\n' \
     "$WOL_MAC" "$CLIENT_IP" "$SUNSHINE_UNIT" "$(id -un)" "$TV_AUTOLOGIN" "$TV_WAKE_TYPES" "$TV_CLIENT_CHECK_SECONDS" \
-    "${STREAM_IFACE:-$WOL_IFACE}" "${STREAM_PACING_MBIT:-}" "$FIREWALL_SCOPE" "$BIN_DIR" > "$tmp"
+    "${STREAM_IFACE:-$WOL_IFACE}" "${STREAM_PACING_MBIT:-}" "$FIREWALL_SCOPE" "$BIN_DIR" "$WINDOWS_BOOT_LABEL" > "$tmp"
   sudo_run install -m 644 "$tmp" "$SYS_ENV"; rm -f "$tmp"
   sudo_run install -D -m 755 "$REPO/lib/sunshine-wol-handler.py" "$SYS_LIB/sunshine-wol-handler.py"
   # learned MACs of the paired client (written at stream start as you, read at boot)
@@ -473,6 +520,7 @@ install_system() {
   install_tv_session
   install_stream_pacing
   install_input_watch
+  install_windows_tile
 
   if [[ $FIREWALL_SCOPE == client ]]; then say "Firewall ($FIREWALL): only $CLIENT_IP may reach Sunshine"
   else say "Firewall ($FIREWALL): Sunshine reachable from private addresses on $(lan_ifaces) - only the paired client can stream"; fi
@@ -612,6 +660,11 @@ cmd_status() {
   else info "none yet - learned at the first stream (used to recognise the TV at boot)"; fi
   say "Screens (DISPLAY_OUTPUT=${DISPLAY_OUTPUT:-auto})"
   "$BIN_DIR/sunshine-display-layout" status 2>/dev/null | sed 's/^/   /' || true
+  if [[ ${WINDOWS_TILE:-no} == yes ]]; then
+    say "Windows tile"
+    info "$(WINDOWS_BOOT_LABEL="${WINDOWS_BOOT_LABEL:-}" "$REPO/lib/sunshine-boot-windows" check 2>&1)"
+    info "service: $([[ -e /etc/systemd/system/sunshine-boot-windows.service ]] && echo installed || echo "missing (setup.sh install --system)")"
+  fi
   say "Last events"
   journalctl --user -t sunshine-tv-session -t sunshine-on-demand -t sunshine-session-lock -t sunshine-steam-reset -t sunshine-display-mode -t sunshine-display-layout -n 6 --no-pager -o short 2>/dev/null | sed 's/^/   /'
   journalctl -u sunshine-tv-autologin -u sunshine-tv-clientcheck -u sunshine-tv-wake -b --no-pager -o cat 2>/dev/null | grep -E 'wake-up type|wake:|client-check:' | tail -4 | sed 's/^/   /' || true
@@ -629,12 +682,12 @@ cmd_report() {
     echo "# sunshine-on-demand report, boot $boot, generated $(date)"
     journalctl --list-boots --no-pager 2>/dev/null | tail -3
     echo; echo "## System: boot reason, wake listener, TV auto-login, resume, login manager sessions"
-    journalctl -b "$boot" --no-pager -o short-iso -u sunshine-tv-autologin -u sunshine-tv-clientcheck -u sunshine-tv-wake -u sunshine-wol -u sunshine-resume 2>/dev/null \
+    journalctl -b "$boot" --no-pager -o short-iso -u sunshine-tv-autologin -u sunshine-tv-clientcheck -u sunshine-tv-wake -u sunshine-wol -u sunshine-resume -u sunshine-boot-windows 2>/dev/null \
       | grep -vE 'Deactivated|Consumed|^-- '
     journalctl -b "$boot" --no-pager -o short-iso 2>/dev/null | grep -E 'systemd-logind.*(New|Removed) session|PM: suspend (entry|exit)|System is (powering|rebooting)'
     echo; echo "## User: TV session and helpers"
     journalctl --user -b "$boot" --no-pager -o short-iso -t sunshine-tv-session -t sunshine-on-demand -t sunshine-session-lock \
-      -t sunshine-display-mode -t sunshine-display-layout -t sunshine-steam-reset -t sunshine-idle-stop -t sunshine-open-app 2>/dev/null
+      -t sunshine-display-mode -t sunshine-display-layout -t sunshine-steam-reset -t sunshine-idle-stop -t sunshine-open-app -t sunshine-boot-windows 2>/dev/null
     echo; echo "## Screens"
     "$BIN_DIR/sunshine-display-layout" status 2>/dev/null || true
     echo; echo "## Firewall: blocked connections to Sunshine's ports (FIREWALL_SCOPE=${FIREWALL_SCOPE:-lan})"
@@ -683,6 +736,7 @@ cmd_uninstall() {
   say "System side (sudo)"
   remove_tv_session
   STREAM_PACING_MBIT="" install_stream_pacing
+  remove_windows_tile
   sudo_run systemctl disable --now sunshine-wol.socket sunshine-resume.service sunshine-input-watch.service 2>/dev/null || true
   sudo_run rm -f /etc/systemd/system/sunshine-input-watch.service
   sudo_run rm -f /etc/systemd/system/sunshine-wol.socket /etc/systemd/system/sunshine-wol.service \
@@ -701,8 +755,9 @@ case "${1:-}" in
   install)   shift; cmd_install "$@" ;;
   setcap)    shift; [[ ${1:-} == --dry-run ]] && DRY=yes; cmd_setcap ;;
   extra)     shift; cmd_extra "$@" ;;
+  windows-identity) shift; [[ ${1:-} == --dry-run ]] && DRY=yes; cmd_windows_identity ;;
   status)    cmd_status ;;
   report)    shift; cmd_report "$@" ;;
   uninstall) shift; cmd_uninstall "$@" ;;
-  *) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

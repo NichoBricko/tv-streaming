@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# sunshine-steam-reset [--deferred]
+# sunshine-steam-reset [--deferred|--game-running]
 #
 # Sunshine prep (undo) command, run after the display is back at its normal mode.
 # Closes Big Picture and restarts the Steam client minimized to the tray.
@@ -14,6 +14,8 @@
 # Wine/Proton game such as Heroic/Lutris) the restart is DEFERRED: a small
 # background job (systemd --user unit "sunshine-steam-reset-deferred") waits until
 # no game and no stream is running, then restarts Steam.
+#
+# "--game-running" only answers (exit code) whether a game is running.
 
 set -u
 CONFIG=${SOD_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/sunshine-on-demand/config.env}
@@ -27,6 +29,8 @@ log() { echo "sunshine-steam-reset: $*"; logger -t sunshine-steam-reset -- "$*" 
 steam_running() { pgrep -x steam >/dev/null || pgrep -f 'com.valvesoftware.Steam' >/dev/null; }
 game_running()  { pgrep -f '/reaper SteamLaunch' >/dev/null || pgrep -x wineserver >/dev/null; }
 stream_active() { [[ -e $RUN/sunshine-display-mode.prev ]] || systemctl --user is-active --quiet sunshine-stream-inhibit.service; }
+
+[[ ${1:-} == --game-running ]] && { game_running; exit; }
 
 restart_steam() {
   if ! steam_running; then log "Steam not running; nothing to reset"; return 0; fi
