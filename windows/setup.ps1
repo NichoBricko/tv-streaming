@@ -8,7 +8,7 @@
 #   -Name "..."          name shown in Moonlight (default: "<computer name> (Windows)")
 #   -FixBootOrder        let the startup task put Linux first again if Windows moved itself
 #
-# See docs/windows-handoff.md. Written on Linux; not yet run on a real Windows PC.
+# See docs/windows-handoff.md for what has been tested on a real PC.
 param(
     [switch]$DryRun,
     [switch]$Uninstall,
@@ -26,6 +26,7 @@ $Dest = Join-Path "$env:ProgramFiles" 'sunshine-on-demand'   # only admins can w
 $TaskBoot = 'sunshine-on-demand boot'
 $TaskIdle = 'sunshine-on-demand idle'
 $RuleGroup = 'sunshine-on-demand'
+$GameBarLinks = 'ms-gamebar', 'ms-gamebarservices', 'ms-gamingoverlay'
 
 function Say([string]$Text) { Write-Host "== $Text" -ForegroundColor Cyan }
 function Info([string]$Text) { Write-Host "   $Text" }
@@ -52,15 +53,17 @@ function Merge-Conf([string]$Text, [Collections.IDictionary]$Values) {
     return ($lines -join "`n") + "`n"
 }
 
-function Get-AppsJson {
-    $apps = @(
-        [ordered]@{
-            name = 'Steam Big Picture'; cmd = 'steam://open/bigpicture'
-            'prep-cmd' = @([ordered]@{ do = ''; undo = 'steam://close/bigpicture' })
-            'auto-detach' = $true; 'wait-all' = $true; 'image-path' = 'steam.png'
-        },
-        [ordered]@{ name = 'Back to Linux'; cmd = 'shutdown.exe /r /t 0' }
-    )
+# The Steam tile runs sod-steam.ps1 for as long as Big Picture is open (see there why).
+# -Plain: without our script, for after an uninstall
+function Get-AppsJson([switch]$Plain) {
+    $run = "$env:SystemRoot\System32\conhost.exe --headless powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$Dest\sod-steam.ps1`""
+    $steam = [ordered]@{
+        name = 'Steam Big Picture'; cmd = $run
+        'prep-cmd' = @([ordered]@{ do = ''; undo = "$run -Close" })
+        'auto-detach' = $false; 'wait-all' = $false; 'image-path' = 'steam.png'
+    }
+    if ($Plain) { $steam = [ordered]@{ name = 'Steam Big Picture'; cmd = 'steam://open/bigpicture'; 'auto-detach' = $true; 'image-path' = 'steam.png' } }
+    $apps = @($steam, [ordered]@{ name = 'Back to Linux'; cmd = 'shutdown.exe /r /t 0' })
     return ConvertTo-Json ([ordered]@{ env = @{}; apps = $apps }) -Depth 6
 }
 
@@ -72,6 +75,13 @@ function Merge-State([string]$Mine, [string]$Theirs) {
     $root = [pscustomobject]@{ uniqueid = $new.uniqueid; named_devices = @($new.named_devices) }
     $state | Add-Member -NotePropertyName root -NotePropertyValue $root -Force
     return ConvertTo-Json $state -Depth 8
+}
+
+# Has Sunshine written its screen list since $Since? (setup used to look too early)
+function Test-ScreenList([string[]]$Lines, [datetime]$Since) {
+    $last = $Lines | Where-Object { $_ -match 'Currently available display devices' } | Select-Object -Last 1
+    if ("$last" -notmatch '\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)') { return $false }
+    return [datetime]::ParseExact($Matches[1], 'yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture) -ge $Since
 }
 
 function Use-Esp([scriptblock]$Action) {                     # runs $Action with the EFI partition's drive, e.g. "S:"
@@ -98,6 +108,17 @@ if ($Uninstall) {
     }
     Invoke-Step 'firewall rules' { Get-NetFirewallRule -Group $RuleGroup -ErrorAction SilentlyContinue | Remove-NetFirewallRule }
     Invoke-Step $Dest { Remove-Item $Dest, (Join-Path "$env:ProgramData" 'sunshine-on-demand') -Recurse -Force -ErrorAction SilentlyContinue }
+    if (Test-Path (Join-Path $Config 'apps.json')) {
+        Invoke-Step 'apps.json: Steam tile without our script' {
+            Backup-File (Join-Path $Config 'apps.json')
+            Write-Text (Join-Path $Config 'apps.json') (Get-AppsJson -Plain)
+            Restart-Service SunshineService -ErrorAction SilentlyContinue
+        }
+    }
+    foreach ($s in $GameBarLinks) {
+        $k = "HKCU:\Software\Classes\$s"
+        if ((Get-ItemProperty "$k\shell\open\command" -ErrorAction SilentlyContinue).'(default)' -like '*\systray.exe') { Invoke-Step "Game Bar links: $s" { Remove-Item $k -Recurse -Force } }
+    }
     Info 'Kept: Sunshine and its settings, network card, Fast Startup, clock and sleep settings.'
     Warn 'With our firewall rules gone the TV can no longer reach Sunshine; reinstall Sunshine to get its own rules back.'
     return
@@ -138,6 +159,7 @@ $values = [ordered]@{
     keyboard = 'disabled'; mouse = 'disabled'; controller = 'disabled'      # the controller is paired to the PC
     lan_encryption_mode = '2'; wan_encryption_mode = '2'
     origin_web_ui_allowed = 'pc'
+    dd_config_revert_on_disconnect = 'enabled'                              # screens back as soon as the TV is gone
 }
 if ($OutputName) {
     $values.output_name = $OutputName
@@ -192,10 +214,26 @@ Invoke-Step 'no sign-in after sleep' {
     powercfg /setactive SCHEME_CURRENT
 }
 
+# Without Game Bar, the controller's Xbox button makes Windows ask for an app; that window
+# waits for attention and keeps the taskbar on top of the stream
+if (-not (Get-AppxPackage -Name Microsoft.XboxGamingOverlay -ErrorAction SilentlyContinue)) {
+    Say 'Game Bar is not installed'
+    Invoke-Step 'its links do nothing instead of opening a window' {
+        if (-not (Test-Path 'HKCU:\Software\Microsoft\GameBar')) { New-Item 'HKCU:\Software\Microsoft\GameBar' -Force | Out-Null }   # -Force would empty an existing key
+        Set-ItemProperty 'HKCU:\Software\Microsoft\GameBar' UseNexusForGameBarEnabled 0 -Type DWord
+        foreach ($s in $GameBarLinks) {
+            $k = "HKCU:\Software\Classes\$s"
+            New-Item "$k\shell\open\command" -Force -Value "$env:SystemRoot\System32\systray.exe" | Out-Null
+            Set-ItemProperty $k '(default)' "URL:$s"
+            Set-ItemProperty $k 'URL Protocol' ''; Set-ItemProperty $k 'NoOpenWith' ''
+        }
+    }
+}
+
 Say 'Background tasks'
 Invoke-Step "copy scripts to $Dest" {
     New-Item -ItemType Directory -Force -Path $Dest | Out-Null
-    Copy-Item (Join-Path $PSScriptRoot 'sod-boot.ps1'), (Join-Path $PSScriptRoot 'sod-idle.ps1') $Dest -Force
+    Copy-Item (Join-Path $PSScriptRoot 'sod-*.ps1') $Dest -Force
 }
 $ps = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File'
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
@@ -213,9 +251,15 @@ Invoke-Step "'$TaskIdle': hidden, at sign-in of $($me.Name)" {
     Register-ScheduledTask -TaskName $TaskIdle -Action $a -Trigger $t -Principal $p -Settings $settings -Force | Out-Null
 }
 
-if (-not $DryRun) { Start-Service SunshineService; Start-Sleep -Seconds 8 }
-Say 'Screens Sunshine can stream'
 $log = Join-Path $Config 'sunshine.log'
+if (-not $DryRun) {
+    $since = (Get-Date).AddSeconds(-1)
+    Start-Service SunshineService
+    for ($i = 0; $i -lt 40 -and -not (Test-ScreenList @(Get-Content $log -ErrorAction SilentlyContinue) $since); $i++) { Start-Sleep -Seconds 1 }
+    Start-Sleep -Seconds 2                                   # the list itself follows right after its title
+}
+Say 'Screens Sunshine can stream'
 if (Test-Path $log) { Select-String -Path $log -Pattern 'Currently available display devices' -Context 0, 60 | Select-Object -Last 1 | ForEach-Object { $_.Context.PostContext } | Where-Object { $_ -match 'device_id|display_name|friendly_name|primary' } | ForEach-Object { Info $_.Trim() } }
-if (-not $OutputName) { Warn 'no screen chosen yet: run again with -OutputName "<device_id of the 4K-capable screen>"' }
+$conf = Join-Path $Config 'sunshine.conf'
+if (-not $OutputName -and -not ((Test-Path $conf) -and (Select-String -Path $conf -Pattern '^\s*output_name\s*=\s*\S' -Quiet))) { Warn 'no screen chosen yet: run again with -OutputName "<device_id of the 4K-capable screen>"' }
 Say 'Done. Boot order as Windows sees it: bcdedit /enum firmware'

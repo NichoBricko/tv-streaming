@@ -16,6 +16,7 @@ foreach ($f in Get-ChildItem $win -Filter *.ps1) {
 }
 . (Join-Path $win 'sod-boot.ps1') -NoRun
 . (Join-Path $win 'sod-idle.ps1') -NoRun
+. (Join-Path $win 'sod-steam.ps1') -NoRun
 . (Join-Path $win 'setup.ps1') -NoRun
 
 Check 'fresh note' (Test-FreshNote "1000000`n" 1000060) $true
@@ -79,6 +80,30 @@ Check 'conf merged' ($conf -replace "`n", '|') '# note|fps = 60|keyboard = disab
 
 $apps = (ConvertFrom-Json (Get-AppsJson)).apps
 Check 'tiles' (($apps | ForEach-Object { $_.name }) -join '|') 'Steam Big Picture|Back to Linux'
+$tile = $apps[0]; $undo = @($tile.'prep-cmd')[0].undo
+Check 'Steam tile is watched, so closing Steam ends the stream' ($tile.cmd -match 'conhost\.exe --headless .*sod-steam\.ps1"$') $true
+Check 'Steam tile is not detached' "$($tile.'auto-detach') $($tile.'wait-all')" 'False False'
+Check 'undo never calls Steam directly (Sunshine would wait for it)' ($undo -match 'sod-steam\.ps1" -Close$' -and $undo -notmatch 'steam://') $true
+$plain = (ConvertFrom-Json (Get-AppsJson -Plain)).apps[0]
+Check 'after uninstall the tile needs no script' "$($plain.cmd) $(@($plain.'prep-cmd' | Where-Object { $_ }).Count)" 'steam://open/bigpicture 0'
+
+#                                      Steam  seen   window game
+Check 'Big Picture open' (Test-SessionOver $true $true $true $false) $false
+Check 'Big Picture closed' (Test-SessionOver $true $true $false $false) $true
+Check 'closed, but a game runs' (Test-SessionOver $true $true $false $true) $false
+Check 'still starting' (Test-SessionOver $true $false $false $false) $false
+Check 'Steam exited' (Test-SessionOver $false $true $false $false) $true
+Check 'Steam exited, stale game ID' (Test-SessionOver $false $true $false $true) $true
+
+Check 'window: English' (Test-BigPicture 'steamwebhelper' 'Steam Big Picture Mode' $false) $true
+Check 'window: Swedish' (Test-BigPicture 'steamwebhelper' 'Steams Big Picture-lage' $false) $true
+Check 'window: other language, full screen' (Test-BigPicture 'steamwebhelper' 'x' $true) $true
+Check 'window: normal Steam' (Test-BigPicture 'steamwebhelper' 'Steam' $false) $false
+Check 'window: another program' (Test-BigPicture 'chrome' 'Big Picture' $true) $false
+
+$log = @('[2026-12-29 22:00:00.100]: Info: Currently available display devices:', '[2026-12-29 22:10:05.100]: Info: Compiling shaders...')
+Check 'screen list from before this start ignored' (Test-ScreenList $log ([datetime]'2026-12-29T22:10:00')) $false
+Check 'screen list of this start found' (Test-ScreenList $log ([datetime]'2026-12-29T21:59:00')) $true
 Check 'prep-cmd stays a list' ((Get-AppsJson) -match '"prep-cmd":\s*\[') $true
 
 $theirs = '{"root":{"uniqueid":"LINUX","named_devices":[{"name":"TV","cert":"C","uuid":"U","enabled":"true"}]}}'
