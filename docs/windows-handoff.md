@@ -1,6 +1,13 @@
 # Handoff: Steam on Windows from the TV (dual boot)
 
-> **Status: in development.** This page holds everything needed to continue the work from Windows: the goal, what was decided and why, what's left, and how to test it. Nothing on the Windows side has been tested yet.
+> **Status: in development.** This page holds everything needed to continue the work from Windows: the goal, what was decided and why, what's left, and how to test it. The Linux tile and the Windows scripts are written and pass their automated tests (`tests/`), but **neither has been tried for real yet**: no restart from the TV, and `windows/setup.ps1` has never run on Windows.
+
+## Before leaving Linux
+```bash
+./setup.sh install --system      # the service behind the "Steam on Windows" tile
+./setup.sh windows-identity      # puts this Sunshine's ID and key on Windows' EFI partition
+```
+`windows/setup.ps1` imports the identity and deletes that copy, so run it soon after.
 
 ## Start here (in Windows)
 1. Install [Git](https://git-scm.com/download/win), [Claude Code](https://claude.com/claude-code) and [Steam](https://store.steampowered.com/about/), and sign in to Steam.
@@ -53,16 +60,24 @@ Anyone can sit at the TV and play a Windows game without touching the PC:
 - Windows put itself first in the boot order when it was installed, and may do so again. `bcdedit /set {fwbootmgr} ...` is the commonly used way to change it, but the Microsoft pages we read don't document it: look at `bcdedit /enum firmware` first.
 - A console window that flashes up (a scheduled task every minute) can pull a game out of full screen. Use one hidden, long-running process.
 
-## To build (`windows/`)
-- **`setup.ps1`** (`-DryRun`, `-Uninstall`)
-  - install Sunshine; import the identity from the EFI partition, then delete it there
-  - tiles: **Steam Big Picture** and **Back to Linux** (`shutdown /r /t 0`); no Desktop tile
-  - encryption required, web page local only, keyboard/mouse/controller from the client blocked, firewall limited to the local network
-  - stream only the 4K-capable screen
-  - Fast Startup off, network card Wake settings on, no sign-in after sleep
-  - hardware clock in UTC (`RealTimeIsUniversal`), so both systems agree on the time
-- **`sod-boot.ps1`** (at startup, as SYSTEM): read and delete the TV note; put Linux first again if Windows moved itself
-- **`sod-idle.ps1`** (hidden, from sign-in): the 10-minute rule above. A running Steam game is `HKCU\Software\Valve\Steam\RunningAppID` other than 0
+## The scripts (`windows/`)
+In an **admin** PowerShell, preview first:
+```powershell
+powershell -ExecutionPolicy Bypass -File windows\setup.ps1 -DryRun
+powershell -ExecutionPolicy Bypass -File windows\setup.ps1
+```
+- **`setup.ps1`** installs Sunshine, imports the identity, sets the tiles (**Steam Big Picture**, **Back to Linux**), security settings, firewall, Wake-on-LAN, UTC clock and no sign-in after sleep, and adds two background tasks. `-Uninstall` removes the tasks, scripts and firewall rules.
+- **`sod-boot.ps1`** (at startup, as SYSTEM) reads and deletes the TV's note, and logs whether Linux is still first in the boot order.
+- **`sod-idle.ps1`** (hidden, from sign-in) applies the 10-minute rule. A running Steam game is `HKCU\Software\Valve\Steam\RunningAppID` other than 0.
+- Logs: `C:\ProgramData\sunshine-on-demand\boot.log` and `idle.log`.
+- Tests that change nothing: `powershell -ExecutionPolicy Bypass -File tests\test-windows.ps1`
+
+**Still to do there**
+1. The first run lists the screens. Run setup again with `-OutputName "<device_id>"` of the 4K-capable one; until then Sunshine streams the main screen as it is.
+2. Compare `bcdedit /enum firmware` with what `boot.log` says about the boot order. Only if they agree, run setup with `-FixBootOrder`.
+3. Check that the network card really has the two Wake settings (`*WakeOnMagicPacket`, `S5WakeOnLan`); setup warns if the driver names them differently.
+
+**Known limits:** the idle rule sees only Steam games, so a game started outside Steam doesn't prevent the shutdown, and neither does a Steam download.
 
 **If Wake fails after a Windows shutdown** despite the driver and BIOS settings: restart into Linux instead and let Linux power off, since Wake from there is proven.
 

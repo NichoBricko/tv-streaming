@@ -1,0 +1,89 @@
+# Tests for the logic in windows/*.ps1. Changes nothing on the PC; runs on Windows
+# PowerShell 5.1 and on PowerShell 7 (any system):
+#   powershell -ExecutionPolicy Bypass -File tests\test-windows.ps1
+$ErrorActionPreference = 'Stop'
+if (-not $env:ProgramData) { $env:ProgramData = '/ProgramData'; $env:ProgramFiles = '/ProgramFiles' }   # not on Windows
+$win = Join-Path (Split-Path $PSScriptRoot -Parent) 'windows'
+$script:pass = 0; $script:fail = 0
+function Check([string]$What, $Got, $Want) {
+    if ("$Got" -ceq "$Want") { $script:pass++ } else { $script:fail++; Write-Host "FAIL: $What`n    got:  $Got`n    want: $Want" }
+}
+foreach ($f in Get-ChildItem $win -Filter *.ps1) {
+    $err = $null
+    [void][Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$err)
+    Check "$($f.Name) parses" ($err -join '; ') ''
+    Check "$($f.Name) is ASCII (5.1 misreads other text)" ([IO.File]::ReadAllText($f.FullName) -match '[^\x00-\x7F]') $false
+}
+. (Join-Path $win 'sod-boot.ps1') -NoRun
+. (Join-Path $win 'sod-idle.ps1') -NoRun
+. (Join-Path $win 'setup.ps1') -NoRun
+
+Check 'fresh note' (Test-FreshNote "1000000`n" 1000060) $true
+Check 'old note' (Test-FreshNote '1000000' 1003600) $false
+Check 'broken note' (Test-FreshNote 'x' 1000000) $false
+
+$W = '{99999999-0000-0000-0000-000000000001}'; $L = '{99999999-0000-0000-0000-000000000002}'
+function Firmware($a, $b) { @"
+
+Firmware Boot Manager
+---------------------
+identifier              {fwbootmgr}
+displayorder            $a
+                        $b
+timeout                 1
+
+Windows Boot Manager
+--------------------
+identifier              {bootmgr}
+description             Windows Boot Manager
+
+Firmware Application (101fffff)
+-------------------------------
+identifier              $L
+description             Limine
+
+Firmware Application (101fffff)
+-------------------------------
+identifier              {99999999-0000-0000-0000-000000000003}
+description             Limine old
+"@ }
+$o = Get-FirmwareOrder (Firmware $L '{bootmgr}') 'Limine'
+Check 'Linux first' "$($o.First) $($o.Linux)" "$L $L"
+$o = Get-FirmwareOrder (Firmware '{bootmgr}' $L) 'Limine'
+Check 'Windows first' "$($o.First) $($o.Linux)" "{bootmgr} $L"
+$o = Get-FirmwareOrder ((Firmware $L '{bootmgr}') -replace 'identifier', 'identifierare' -replace "`r?`n", "`r`n") 'Limine'
+Check 'translated output, Windows line ends' "$($o.First) $($o.Linux)" "$L $L"
+Check 'no Linux entry' (Get-FirmwareOrder (Firmware $W '{bootmgr}') 'GRUB').Linux ''
+
+$c = '[2026-12-29 21:00:00.123456]: Info: CLIENT CONNECTED'; $d = '[2026-12-29 21:30:00.123456]: Info: CLIENT DISCONNECTED'
+Check 'connected' (Get-StreamState @($d, $c)).Connected $true
+$s = Get-StreamState @($c, $d)
+Check 'disconnected' $s.Connected $false
+Check 'disconnect time' $s.Time.ToString('HH:mm') '21:30'
+Check 'empty log' (Get-StreamState @()).Connected $false
+
+$now = [datetime]'2026-12-29T22:00:00'
+Check 'streaming: never' (Get-IdleAction $true $now @($now.AddHours(-5)) $false 10) 'none'
+Check 'idle 9 min' (Get-IdleAction $false $now @($now.AddMinutes(-9)) $false 10) 'none'
+Check 'idle 10 min' (Get-IdleAction $false $now @($now.AddMinutes(-10)) $false 10) 'shutdown'
+Check 'idle with a game' (Get-IdleAction $false $now @($now.AddMinutes(-10)) $true 10) 'sleep'
+Check 'recent keyboard use' (Get-IdleAction $false $now @($now.AddMinutes(-60), $now.AddMinutes(-1)) $false 10) 'none'
+
+$conf = Merge-Conf "keyboard = enabled`r`n# note`r`nfps = 60`r`n" ([ordered]@{ keyboard = 'disabled'; mouse = 'disabled' })
+Check 'conf merged' ($conf -replace "`n", '|') '# note|fps = 60|keyboard = disabled|mouse = disabled|'
+
+$apps = (ConvertFrom-Json (Get-AppsJson)).apps
+Check 'tiles' (($apps | ForEach-Object { $_.name }) -join '|') 'Steam Big Picture|Back to Linux'
+Check 'prep-cmd stays a list' ((Get-AppsJson) -match '"prep-cmd":\s*\[') $true
+
+$theirs = '{"root":{"uniqueid":"LINUX","named_devices":[{"name":"TV","cert":"C","uuid":"U","enabled":"true"}]}}'
+$m = Merge-State '{"username":"me","password":"p","root":{"uniqueid":"WIN","named_devices":""}}' $theirs
+Check 'identity from Linux' (ConvertFrom-Json $m).root.uniqueid 'LINUX'
+Check 'web login kept' (ConvertFrom-Json $m).username 'me'
+Check 'one paired TV stays a list' ($m -match '"named_devices":\s*\[') $true
+Check 'new state file' (ConvertFrom-Json (Merge-State '' $theirs)).root.uniqueid 'LINUX'
+$threw = $false; try { [void](Merge-State '' '{"root":{}}') } catch { $threw = $true }
+Check 'incomplete identity refused' $threw $true
+
+Write-Host "$script:pass passed, $script:fail failed"
+if ($script:fail) { exit 1 }

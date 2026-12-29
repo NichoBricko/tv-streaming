@@ -1,0 +1,221 @@
+# sunshine-on-demand, Windows side (dual boot) - run in an ADMIN PowerShell:
+#
+#   powershell -ExecutionPolicy Bypass -File windows\setup.ps1 -DryRun      preview, changes nothing
+#   powershell -ExecutionPolicy Bypass -File windows\setup.ps1              install / update
+#   powershell -ExecutionPolicy Bypass -File windows\setup.ps1 -Uninstall   remove tasks, scripts, firewall rules
+#
+#   -OutputName "{...}"  the screen to stream (4K-capable); device IDs are listed at the end of a run
+#   -Name "..."          name shown in Moonlight (default: "<computer name> (Windows)")
+#   -FixBootOrder        let the startup task put Linux first again if Windows moved itself
+#
+# See docs/windows-handoff.md. Written on Linux; not yet run on a real Windows PC.
+param(
+    [switch]$DryRun,
+    [switch]$Uninstall,
+    [string]$Name = "$env:COMPUTERNAME (Windows)",
+    [string]$OutputName = '',
+    [string]$LinuxLabel = 'Limine',
+    [int]$IdleMinutes = 10,
+    [switch]$FixBootOrder,
+    [switch]$NoRun            # tests: only define the functions
+)
+$ErrorActionPreference = 'Stop'
+$Sunshine = Join-Path "$env:ProgramFiles" 'Sunshine'
+$Config = Join-Path $Sunshine 'config'
+$Dest = Join-Path "$env:ProgramFiles" 'sunshine-on-demand'   # only admins can write here: one script runs as SYSTEM
+$TaskBoot = 'sunshine-on-demand boot'
+$TaskIdle = 'sunshine-on-demand idle'
+$RuleGroup = 'sunshine-on-demand'
+
+function Say([string]$Text) { Write-Host "== $Text" -ForegroundColor Cyan }
+function Info([string]$Text) { Write-Host "   $Text" }
+function Warn([string]$Text) { Write-Host "   ! $Text" -ForegroundColor Yellow }
+function Invoke-Step([string]$Text, [scriptblock]$Action) {
+    if ($DryRun) { Info "[dry-run] $Text" } else { Info $Text; & $Action }
+}
+function Write-Text([string]$Path, [string]$Text) {          # UTF-8 without BOM, which Sunshine expects
+    [IO.File]::WriteAllText($Path, $Text, (New-Object Text.UTF8Encoding($false)))
+}
+function Backup-File([string]$Path) {
+    if (Test-Path $Path) { Copy-Item $Path ('{0}.bak-{1}' -f $Path, (Get-Date -Format 'yyyyMMdd-HHmmss')) }
+}
+
+# Replace or add "key = value" lines; other lines stay as they are
+function Merge-Conf([string]$Text, [Collections.IDictionary]$Values) {
+    $lines = New-Object Collections.Generic.List[string]
+    foreach ($l in ($Text -split '\r?\n')) {
+        $key = ($l -split '=', 2)[0].Trim()
+        if ($l -match '=' -and $Values.Contains($key)) { continue }
+        if ($l.Trim()) { $lines.Add($l) }
+    }
+    foreach ($k in $Values.Keys) { $lines.Add("$k = $($Values[$k])") }
+    return ($lines -join "`n") + "`n"
+}
+
+function Get-AppsJson {
+    $apps = @(
+        [ordered]@{
+            name = 'Steam Big Picture'; cmd = 'steam://open/bigpicture'
+            'prep-cmd' = @([ordered]@{ do = ''; undo = 'steam://close/bigpicture' })
+            'auto-detach' = $true; 'wait-all' = $true; 'image-path' = 'steam.png'
+        },
+        [ordered]@{ name = 'Back to Linux'; cmd = 'shutdown.exe /r /t 0' }
+    )
+    return ConvertTo-Json ([ordered]@{ env = @{}; apps = $apps }) -Depth 6
+}
+
+# Put the Linux Sunshine's ID and paired clients into this one's state; its web login stays
+function Merge-State([string]$Mine, [string]$Theirs) {
+    $new = (ConvertFrom-Json $Theirs).root
+    if (-not $new.uniqueid -or -not $new.named_devices) { throw 'the copied identity is incomplete' }
+    $state = if ("$Mine".Trim()) { ConvertFrom-Json $Mine } else { [pscustomobject]@{} }
+    $root = [pscustomobject]@{ uniqueid = $new.uniqueid; named_devices = @($new.named_devices) }
+    $state | Add-Member -NotePropertyName root -NotePropertyValue $root -Force
+    return ConvertTo-Json $state -Depth 8
+}
+
+function Use-Esp([scriptblock]$Action) {                     # runs $Action with the EFI partition's drive, e.g. "S:"
+    $used = @(Get-PSDrive -PSProvider FileSystem | ForEach-Object { $_.Name })
+    $drive = @('S', 'T', 'U', 'V', 'W', 'X', 'Y') | Where-Object { $used -notcontains $_ } | Select-Object -First 1
+    mountvol "${drive}:" /S
+    if ($LASTEXITCODE -ne 0) { throw 'could not open the EFI partition' }
+    try { & $Action "${drive}:" } finally { mountvol "${drive}:" /D }
+}
+
+if ($NoRun) { return }
+
+$me = [Security.Principal.WindowsIdentity]::GetCurrent()
+if (-not (New-Object Security.Principal.WindowsPrincipal($me)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    Warn 'Run this in an admin PowerShell (right-click Start > Terminal (Admin)).'; exit 1
+}
+
+if ($Uninstall) {
+    Say 'Removing tasks, scripts and firewall rules'
+    foreach ($t in $TaskBoot, $TaskIdle) {
+        if (Get-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue) {
+            Invoke-Step "task '$t'" { Stop-ScheduledTask -TaskName $t; Unregister-ScheduledTask -TaskName $t -Confirm:$false }
+        }
+    }
+    Invoke-Step 'firewall rules' { Get-NetFirewallRule -Group $RuleGroup -ErrorAction SilentlyContinue | Remove-NetFirewallRule }
+    Invoke-Step $Dest { Remove-Item $Dest, (Join-Path "$env:ProgramData" 'sunshine-on-demand') -Recurse -Force -ErrorAction SilentlyContinue }
+    Info 'Kept: Sunshine and its settings, network card, Fast Startup, clock and sleep settings.'
+    Warn 'With our firewall rules gone the TV can no longer reach Sunshine; reinstall Sunshine to get its own rules back.'
+    return
+}
+
+Say 'Sunshine'
+if (Test-Path (Join-Path $Sunshine 'sunshine.exe')) { Info 'already installed' }
+else {
+    Invoke-Step 'install with winget' {
+        winget install --id LizardByte.Sunshine -e --accept-source-agreements --accept-package-agreements
+        if (-not (Test-Path (Join-Path $Sunshine 'sunshine.exe'))) { throw 'Sunshine was not installed' }
+    }
+}
+if (-not $DryRun) { Stop-Service SunshineService -ErrorAction SilentlyContinue }
+
+Say 'Identity: same PC in Moonlight as Linux'
+Use-Esp {
+    param($drive)
+    $src = "$drive\EFI\sunshine-on-demand\identity"
+    if (-not (Test-Path "$src\cakey.pem")) {
+        Info 'nothing to import (first time: run "./setup.sh windows-identity" in Linux)'; return
+    }
+    Invoke-Step 'import ID, pairing and key from Linux, then delete the copy' {
+        $state = Join-Path $Config 'sunshine_state.json'
+        $mine = if (Test-Path $state) { [IO.File]::ReadAllText($state) } else { '' }
+        $merged = Merge-State $mine ([IO.File]::ReadAllText("$src\sunshine_state.json"))
+        $cred = Join-Path $Config 'credentials'
+        New-Item -ItemType Directory -Force -Path $cred | Out-Null
+        foreach ($f in 'cacert.pem', 'cakey.pem') { Copy-Item "$src\$f" (Join-Path $cred $f) -Force }
+        Write-Text $state $merged
+        Remove-Item $src -Recurse -Force
+    }
+}
+
+Say 'Sunshine settings and tiles'
+$values = [ordered]@{
+    sunshine_name = $Name
+    keyboard = 'disabled'; mouse = 'disabled'; controller = 'disabled'      # the controller is paired to the PC
+    lan_encryption_mode = '2'; wan_encryption_mode = '2'
+    origin_web_ui_allowed = 'pc'
+}
+if ($OutputName) {
+    $values.output_name = $OutputName
+    $values.dd_configuration_option = 'ensure_only_display'
+    $values.dd_resolution_option = 'auto'; $values.dd_refresh_rate_option = 'auto'
+}
+Invoke-Step "sunshine.conf: $(($values.Keys | ForEach-Object { "$_=$($values[$_])" }) -join ', ')" {
+    $f = Join-Path $Config 'sunshine.conf'
+    Backup-File $f
+    $old = if (Test-Path $f) { [IO.File]::ReadAllText($f) } else { '' }
+    Write-Text $f (Merge-Conf $old $values)
+}
+Invoke-Step 'apps.json: Steam Big Picture, Back to Linux' {
+    $f = Join-Path $Config 'apps.json'
+    Backup-File $f
+    Write-Text $f (Get-AppsJson)
+}
+
+Say 'Firewall: local network only'
+foreach ($p in Get-NetConnectionProfile) {
+    if ($p.NetworkCategory -eq 'Public') { Warn "network '$($p.Name)' is set to Public; mark it as Private in Settings > Network, or the TV is blocked" }
+}
+Invoke-Step 'replace the open Sunshine rules' {
+    Get-NetFirewallRule -DisplayName 'Sunshine' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+    Get-NetFirewallRule -Group $RuleGroup -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+    $common = @{ Group = $RuleGroup; Direction = 'Inbound'; RemoteAddress = 'LocalSubnet'; Profile = 'Private'; Action = 'Allow' }
+    New-NetFirewallRule @common -DisplayName 'Sunshine LAN (TCP)' -Protocol TCP -LocalPort 47984, 47989, 48010 | Out-Null
+    New-NetFirewallRule @common -DisplayName 'Sunshine LAN (UDP)' -Protocol UDP -LocalPort 47998-48000 | Out-Null
+}
+
+Say 'Wake-on-LAN'
+Invoke-Step 'Fast Startup off (it breaks Wake after a shutdown)' {
+    Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' HiberbootEnabled 0 -Type DWord
+}
+foreach ($nic in Get-NetAdapter -Physical | Where-Object { $_.Status -eq 'Up' -and $_.MediaType -eq '802.3' }) {
+    # keywords, not display names: those are translated and differ per driver
+    foreach ($kw in '*WakeOnMagicPacket', 'S5WakeOnLan') {
+        $prop = Get-NetAdapterAdvancedProperty -Name $nic.Name -AllProperties -ErrorAction SilentlyContinue | Where-Object { $_.RegistryKeyword -eq $kw }
+        if (-not $prop) { Warn "$($nic.Name): the driver has no '$kw' setting; see: Get-NetAdapterAdvancedProperty -Name '$($nic.Name)'"; continue }
+        if ("$($prop.RegistryValue)" -eq '1') { Info "$($nic.Name): $kw already on"; continue }
+        Invoke-Step "$($nic.Name): $kw on" { Set-NetAdapterAdvancedProperty -Name $nic.Name -RegistryKeyword $kw -RegistryValue 1 }
+    }
+    Invoke-Step "$($nic.Name): may wake the PC" { powercfg /deviceenablewake "$($nic.InterfaceDescription)" }
+}
+
+Say 'Clock and sleep'
+Invoke-Step 'hardware clock in UTC, like Linux' {
+    Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\TimeZoneInformation' RealTimeIsUniversal 1 -Type DWord
+}
+Invoke-Step 'no sign-in after sleep' {
+    powercfg /setacvalueindex SCHEME_CURRENT SUB_NONE CONSOLELOCK 0
+    powercfg /setactive SCHEME_CURRENT
+}
+
+Say 'Background tasks'
+Invoke-Step "copy scripts to $Dest" {
+    New-Item -ItemType Directory -Force -Path $Dest | Out-Null
+    Copy-Item (Join-Path $PSScriptRoot 'sod-boot.ps1'), (Join-Path $PSScriptRoot 'sod-idle.ps1') $Dest -Force
+}
+$ps = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File'
+$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
+$fix = if ($FixBootOrder) { ' -FixBootOrder' } else { '' }
+Invoke-Step "'$TaskBoot': at startup, as SYSTEM$fix" {
+    $a = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "$ps `"$Dest\sod-boot.ps1`" -LinuxLabel `"$LinuxLabel`"$fix"
+    Register-ScheduledTask -TaskName $TaskBoot -Action $a -Trigger (New-ScheduledTaskTrigger -AtStartup) -Settings $settings `
+        -User 'SYSTEM' -RunLevel Highest -Force | Out-Null
+}
+Invoke-Step "'$TaskIdle': hidden, at sign-in of $($me.Name)" {
+    $a = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument "--headless powershell.exe $ps `"$Dest\sod-idle.ps1`" -IdleMinutes $IdleMinutes"
+    $t = New-ScheduledTaskTrigger -AtLogOn -User $me.Name
+    $t.Delay = 'PT30S'                                       # after the startup task has read the TV's note
+    $p = New-ScheduledTaskPrincipal -UserId $me.Name -LogonType Interactive -RunLevel Highest
+    Register-ScheduledTask -TaskName $TaskIdle -Action $a -Trigger $t -Principal $p -Settings $settings -Force | Out-Null
+}
+
+if (-not $DryRun) { Start-Service SunshineService; Start-Sleep -Seconds 8 }
+Say 'Screens Sunshine can stream'
+$log = Join-Path $Config 'sunshine.log'
+if (Test-Path $log) { Select-String -Path $log -Pattern 'Currently available display devices' -Context 0, 60 | Select-Object -Last 1 | ForEach-Object { $_.Context.PostContext } | Where-Object { $_ -match 'device_id|display_name|friendly_name|primary' } | ForEach-Object { Info $_.Trim() } }
+if (-not $OutputName) { Warn 'no screen chosen yet: run again with -OutputName "<device_id of the 4K-capable screen>"' }
+Say 'Done. Boot order as Windows sees it: bcdedit /enum firmware'
