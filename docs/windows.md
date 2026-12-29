@@ -1,8 +1,8 @@
-# Windows host (experimental, untested)
+# Windows host (experimental)
 
-> **Status:** this project's automation is Linux-only. This guide is the Windows equivalent of each feature, assembled from Sunshine/Apollo docs and community reports. **None of it has been tested by this project yet.** Reports are welcome. The Claude Code plugin walks you through these steps; it gives you each admin command to run, because it can't elevate itself.
+> **Status:** this project's automation is Linux-only. This guide is the Windows equivalent of each feature, assembled from Sunshine/Apollo docs and community reports. **Tested on one dual-boot PC so far** (Windows 11, AMD graphics, 2026-12-29); steps we haven't tried say so. Reports are welcome. The Claude Code plugin walks you through these steps; it gives you each admin command to run, because it can't elevate itself.
 
-> **Dual boot (Linux + Windows on one PC)?** Starting Windows from the TV is being built: see [windows-handoff.md](windows-handoff.md).
+> **Dual boot (Linux + Windows on one PC)?** `windows/setup.ps1` does the steps below for you, and Windows can be started from the TV: see [windows-handoff.md](windows-handoff.md). It is made for dual boot: it replaces Sunshine's tiles (a backup is kept), adds a **Back to Linux** tile and sets the hardware clock to UTC. **Windows only?** Follow the steps on this page instead.
 
 ## What's the same, what's different
 | Feature | Linux (this project) | Windows |
@@ -47,7 +47,26 @@ The Sunshine installer may already have added broad rules. Review them in "Windo
 - **Encryption:** require encryption on the LAN.
 - **Web UI:** allow access from this PC only.
 - **Display:** in the **Audio/Video → Display device** options, let Sunshine change the resolution **automatically** to the client's. Moonlight's **"Optimize game settings"** must be enabled for this. With Apollo, use its virtual display instead.
+- **Several screens:** choose the 4K-capable one and "deactivate other displays". Also turn on **Config revert on disconnect** (`dd_config_revert_on_disconnect = enabled`), so your screens come back as soon as the TV disconnects.
 - **Apps:** keep only **Steam Big Picture** if you want the TV limited to that.
+
+### Two problems we ran into
+**Another screen stays off after the stream.** If Steam is exited during a stream, the stream goes on, and Sunshine's own undo command (`steam://close/bigpicture`) then starts Steam again and waits for it to exit before it puts the screens back. Quick way out: **Windows + P > Extend**. To prevent it, copy [`windows/sod-steam.ps1`](../windows/sod-steam.ps1) to `C:\Program Files\sunshine-on-demand\` and change the **Steam Big Picture** app:
+- Command: `C:\Windows\System32\conhost.exe --headless powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "C:\Program Files\sunshine-on-demand\sod-steam.ps1"`
+- Undo command: the same with ` -Close` at the end
+- Turn off "continue streaming if the application exits quickly" and "continue streaming until all app processes exit"
+
+The stream then ends by itself when Big Picture is closed or Steam exits, unless a game is still running.
+
+**The taskbar stays on top of Big Picture, with a "Pick an application" window.** This happened without Xbox Game Bar installed; the controller's Xbox button is the likely trigger. Install Game Bar, or point its links at a program that does nothing (normal PowerShell, no admin):
+```powershell
+foreach ($s in 'ms-gamebar', 'ms-gamebarservices', 'ms-gamingoverlay') {
+    $k = "HKCU:\Software\Classes\$s"
+    New-Item "$k\shell\open\command" -Force -Value "$env:SystemRoot\System32\systray.exe" | Out-Null
+    Set-ItemProperty $k '(default)' "URL:$s"; Set-ItemProperty $k 'URL Protocol' ''; Set-ItemProperty $k 'NoOpenWith' ''
+}
+```
+To undo, delete those three keys under `HKCU:\Software\Classes`.
 
 ## Login after a cold boot
 Windows boots to the sign-in screen, and Sunshine runs as a service even there. Options:
