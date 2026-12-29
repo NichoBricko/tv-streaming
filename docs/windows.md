@@ -56,7 +56,7 @@ The Sunshine installer may already have added broad rules. Review them in "Windo
 - Undo command: the same with ` -Close` at the end
 - Turn off "continue streaming if the application exits quickly" and "continue streaming until all app processes exit"
 
-The stream then ends by itself when Big Picture is closed or Steam exits, unless a game is still running.
+The stream then ends by itself when Big Picture is closed or Steam exits, unless a game is still running. The script also keeps the mouse cursor out of the picture: it parks it at the right edge of the screen, and again when an app brings it back.
 
 **The taskbar stays on top of Big Picture, with a "Pick an application" window.** This happened without Xbox Game Bar installed; the controller's Xbox button is the likely trigger. Install Game Bar, or point its links at a program that does nothing (normal PowerShell, no admin):
 ```powershell

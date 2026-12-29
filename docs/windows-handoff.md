@@ -71,7 +71,7 @@ powershell -ExecutionPolicy Bypass -File windows\setup.ps1
 - **`setup.ps1`** installs Sunshine, imports the identity, sets the tiles (**Steam Big Picture**, **Back to Linux**), security settings, firewall, Wake-on-LAN, UTC clock and no sign-in after sleep, and adds two background tasks. `-Uninstall` removes the tasks, scripts and firewall rules.
 - **`sod-boot.ps1`** (at startup, as SYSTEM) reads and deletes the TV's note, and logs whether Linux is still first in the boot order.
 - **`sod-idle.ps1`** (hidden, from sign-in) applies the 10-minute rule. A running Steam game is `HKCU\Software\Valve\Steam\RunningAppID` other than 0.
-- **`sod-steam.ps1`** (the Steam Big Picture tile) opens Big Picture and ends the stream when it's closed or Steam exits; a running game keeps the stream open.
+- **`sod-steam.ps1`** (the Steam Big Picture tile) opens Big Picture and ends the stream when it's closed or Steam exits; a running game keeps the stream open. It also keeps the mouse cursor out of the picture, by parking it at the right edge of the screen (works on the TV, 2026-12-29).
 - Logs: `C:\ProgramData\sunshine-on-demand\boot.log`, `idle.log` and `steam.log`.
 - Tests that change nothing: `powershell -ExecutionPolicy Bypass -File tests\test-windows.ps1`
 
@@ -100,7 +100,7 @@ Fill in the result and date as you go.
 | 1 | A cold start of Windows reaches the desktop without a click | 2026-12-29, started from the TV: signed in by itself about 10 s after Windows started (from the Windows logs) |
 | 2 | Shut Windows down, then Wake from the TV: Linux starts. **Do this early:** it decides whether the fallback is needed | 2026-12-29: works, Linux started. No fallback needed |
 | 3 | Moonlight shows one PC, asks for no new PIN, and shows the right tiles in each system | |
-| 4 | Steam Big Picture streams at 4K60 with sound; the screen layout comes back afterwards | 2026-12-29, 34 s stream: picture and sound work, 4K60 HEVC at about 19 Mbps; both screens came back at their own resolution and refresh rate. The taskbar stayed visible over Big Picture; fixed (see Findings). Exiting Steam during the stream left the main screen off; fixed with `sod-steam.ps1`: the stream now ends by itself and both screens come back, and the same goes for a normal disconnect. **Still to test:** the tile while Steam is closed |
+| 4 | Steam Big Picture streams at 4K60 with sound; the screen layout comes back afterwards | 2026-12-29, 34 s stream: picture and sound work, 4K60 HEVC at about 19 Mbps; both screens came back at their own resolution and refresh rate. The taskbar stayed visible over Big Picture; fixed (see Findings). Exiting Steam during the stream left the main screen off; fixed with `sod-steam.ps1`: the stream now ends by itself and both screens come back, and the same goes for a normal disconnect. The tile also starts Steam when it was closed |
 | 5 | Xbox controller over Bluetooth from the couch for 30+ minutes. Same radio as in Linux, with a weak signal measured there, so dropouts are possible. Then the controller with the USB receiver | Controller with the USB receiver (8BitDo Ultimate 2C), 2026-12-29: a short session, no problems noticed. Xbox: not tested yet |
 | 6 | Shutdown after 10 idle minutes; sleep with a game open; Back to Linux | |
 | 7 | Windows started by hand never turns itself off | |

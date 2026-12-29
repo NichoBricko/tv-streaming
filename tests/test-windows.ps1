@@ -101,6 +101,17 @@ Check 'window: other language, full screen' (Test-BigPicture 'steamwebhelper' 'x
 Check 'window: normal Steam' (Test-BigPicture 'steamwebhelper' 'Steam' $false) $false
 Check 'window: another program' (Test-BigPicture 'chrome' 'Big Picture' $true) $false
 
+#                                              showing parked idle s pushed streaming
+Check 'cursor: in view, nobody uses the mouse' (Test-ParkCursor $true $false 10 0 $true) $true
+Check 'cursor: hidden by the app' (Test-ParkCursor $false $false 10 0 $true) $false
+Check 'cursor: already parked' (Test-ParkCursor $true $true 10 0 $true) $false
+Check 'cursor: mouse in use' (Test-ParkCursor $true $false 1 0 $true) $false
+Check 'cursor: a game keeps moving it back' (Test-ParkCursor $true $false 10 2 $true) $false
+Check 'cursor: TV gone, someone may be at the PC' (Test-ParkCursor $true $false 10 0 $false) $false
+Check 'stream on' (Test-StreamOn @('x: CLIENT DISCONNECTED', 'x: CLIENT CONNECTED')) $true
+Check 'stream off' (Test-StreamOn @('x: CLIENT CONNECTED', 'x: CLIENT DISCONNECTED')) $false
+Check 'stream unknown (log not written yet)' (Test-StreamOn @()) $true
+
 $log = @('[2026-12-29 22:00:00.100]: Info: Currently available display devices:', '[2026-12-29 22:10:05.100]: Info: Compiling shaders...')
 Check 'screen list from before this start ignored' (Test-ScreenList $log ([datetime]'2026-12-29T22:10:00')) $false
 Check 'screen list of this start found' (Test-ScreenList $log ([datetime]'2026-12-29T21:59:00')) $true
