@@ -1,6 +1,6 @@
 # Handoff: Steam on Windows from the TV (dual boot)
 
-> **Status: in development.** This page holds everything needed to continue the work from Windows: the goal, what was decided and why, what's left, and how to test it. The Linux tile and the Windows scripts are written and pass their automated tests (`tests/`), but **neither has been tried for real yet**: no restart from the TV, and `windows/setup.ps1` has never run on Windows.
+> **Status: in development.** This page holds everything needed to continue the work from Windows: the goal, what was decided and why, what's left, and how to test it. The Linux tile and the Windows scripts are written and pass their automated tests (`tests/`), but the restart from the TV hasn't been tried yet, and `windows/setup.ps1` has never run on Windows.
 
 ## Before leaving Linux
 ```bash
@@ -49,7 +49,7 @@ Anyone can sit at the TV and play a Windows game without touching the PC:
 **Sunshine**
 - The identity is `root.uniqueid` and `root.named_devices` in `sunshine_state.json`, plus `credentials/cacert.pem` and `cakey.pem`. On Windows the config folder is normally `C:\Program Files\Sunshine\config`.
 - The Windows build ships a working **Steam Big Picture** tile (`steam://open/bigpicture`, undo `steam://close/bigpicture`).
-- It logs `CLIENT CONNECTED` / `CLIENT DISCONNECTED` on both systems.
+- It logs `CLIENT CONNECTED` / `CLIENT DISCONNECTED` on both systems. When the app ends by itself, it logs only `Process terminated`, so that counts as disconnected too (seen on Linux, 2026-12-29).
 - `dd_configuration_option = ensure_only_display` keeps one screen on (Windows only). `dd_resolution_option = auto` needs **Optimize game settings** in Moonlight; otherwise use `manual` with `dd_manual_resolution = 3840x2160`.
 - The service installs program-wide firewall rules that are open to everything. Replace them with local-network rules ([windows.md](windows.md#3-firewall-local-network-only)).
 - Its default capture can't show the Windows sign-in screen, so Windows must reach the desktop by itself, also after sleep.
@@ -80,6 +80,14 @@ powershell -ExecutionPolicy Bypass -File windows\setup.ps1
 **Known limits:** the idle rule sees only Steam games, so a game started outside Steam doesn't prevent the shutdown, and neither does a Steam download.
 
 **If Wake fails after a Windows shutdown** despite the driver and BIOS settings: restart into Linux instead and let Linux power off, since Wake from there is proven.
+
+## Linux results so far
+| Date | Test | Result |
+|---|---|---|
+| 2026-12-29 | Tile picked with an unsaved document open, stream quit after 34 s | Not restarted, document intact, next start still Linux |
+| 2026-12-29 | Tile picked again within 2 minutes | Gave up at once, because KDE was still busy with the first attempt. Fixed: it now waits |
+| | Tile left alone until its own 60 s limit | |
+| | Restart into Windows from the TV | |
 
 ## Tests, in this order
 Fill in the result and date as you go.

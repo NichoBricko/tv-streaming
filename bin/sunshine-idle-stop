@@ -5,6 +5,8 @@
 # it last started:
 #   - last event "CLIENT CONNECTED"     -> a stream is active, keep running
 #   - last event "CLIENT DISCONNECTED"  -> idle since that moment
+#   - last event "Process terminated"   -> same: the app ended by itself, which ends
+#     the stream without a "CLIENT DISCONNECTED"
 #   - no client event yet               -> idle since Sunshine started
 # Stops Sunshine once it has been idle for IDLE_LIMIT seconds (config, default 600).
 
@@ -47,7 +49,7 @@ start_s=$(date -d "$(systemctl --user show -p ActiveEnterTimestamp --value "$UNI
 
 # Last connect/disconnect event since that start (journal time, epoch seconds)
 last=$(journalctl --user -u "$UNIT" --since "@$start_s" -o short-unix --no-pager 2>/dev/null \
-       | grep -E 'CLIENT (CONNECTED|DISCONNECTED)' | tail -1)
+       | grep -E 'CLIENT (CONNECTED|DISCONNECTED)|Process terminated' | tail -1)
 
 BIN=$(dirname "$(readlink -f "$0")")
 RUN=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
@@ -70,7 +72,7 @@ fi
 if [[ -e $RUN/sunshine-cursor.state ]] && ! systemctl is-active --quiet sunshine-input-watch.service; then
   "$BIN/sunshine-cursor" restore
 fi
-if [[ $last == *"CLIENT DISCONNECTED"* ]]; then
+if [[ -n $last ]]; then
   idle_since=${last%%.*}                    # leading epoch seconds
 else
   idle_since=$start_s                       # nobody connected yet

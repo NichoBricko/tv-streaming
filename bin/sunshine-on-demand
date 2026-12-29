@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# sunshine-on-demand start|stop|status|cleanup|login|healthcheck|learn-client|desk-return
+# sunshine-on-demand start|stop|status|cleanup|login|healthcheck|learn-client|desk-return|connected
 #
 # Start/stop the Sunshine user service by hand (menu entries, KDE Connect, ...).
 # When started this way it still stops itself after IDLE_LIMIT without a stream.
@@ -24,6 +24,8 @@
 # if no stream is connected - the TV was switched off without quitting the app -
 # put the pointer and the screen layout back right away. The stream app itself
 # stays active, so a Moonlight "resume" sets its layout up again.
+#
+# "connected" only answers (exit code) whether a stream is connected right now.
 #
 # "learn-client" (first "do" step of the streamed app): Sunshine runs it while
 # the client's HTTPS launch request - which only a PAIRED client (certificate)
@@ -55,13 +57,14 @@ cleanup() {
 }
 
 # Is a Moonlight client connected right now? (last connect/disconnect event of
-# the current Sunshine run)
+# the current Sunshine run; "Process terminated": the app ended by itself, which ends
+# the stream without a "CLIENT DISCONNECTED")
 stream_connected() {
   systemctl --user is-active --quiet "$UNIT" || return 1
   local since last
   since=$(systemctl --user show -p ActiveEnterTimestamp --value "$UNIT")
   last=$(journalctl --user -u "$UNIT" --since "$since" --no-pager -o cat 2>/dev/null \
-         | grep -E 'CLIENT (CONNECTED|DISCONNECTED)' | tail -1)
+         | grep -E 'CLIENT (CONNECTED|DISCONNECTED)|Process terminated' | tail -1)
   [[ $last == *"CLIENT CONNECTED"* ]]
 }
 
@@ -145,6 +148,7 @@ case "${1:-status}" in
   healthcheck) healthcheck ;;
   learn-client) learn_client ;;
   desk-return) desk_return ;;
+  connected) stream_connected ;;
   status)  systemctl --user --no-pager status "$UNIT" ;;
-  *) echo "usage: $0 start|stop|status|cleanup|login|healthcheck|learn-client|desk-return" >&2; exit 2 ;;
+  *) echo "usage: $0 start|stop|status|cleanup|login|healthcheck|learn-client|desk-return|connected" >&2; exit 2 ;;
 esac

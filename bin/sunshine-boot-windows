@@ -53,7 +53,7 @@ x11_apps() {
 }
 
 close_apps() {
-  local session reply open
+  local session reply open limit end left
   session=$(loginctl show-user "$(id -un)" -p Display --value 2>/dev/null)
   [[ -n $session ]] || cancel "no desktop session found"
   loginctl lock-session "$session"
@@ -62,9 +62,19 @@ close_apps() {
     sleep 0.2
   done
 
-  # Replies "b true" once all windows have closed; no reply within our limit = one is still open
-  reply=$(busctl --user --timeout="${CLOSE_APPS_SECONDS:-60}" call org.kde.KWin /Session \
-          org.kde.KWin.Session closeWaylandWindows 2>/dev/null)
+  # Replies "b true" once all windows have closed; no reply within our limit = one is
+  # still open. The limit must stay below KWin's own 2 minutes, after which it answers
+  # "true" even though apps are still open.
+  limit=${CLOSE_APPS_SECONDS:-60}; (( limit <= 110 )) || limit=110
+  end=$(( SECONDS + limit ))
+  while :; do
+    left=$(( end - SECONDS )); (( left > 0 )) || cancel "KDE is still busy with an earlier attempt; try again in 2 minutes"
+    reply=$(busctl --user --timeout="$left" call org.kde.KWin /Session \
+            org.kde.KWin.Session closeWaylandWindows 2>&1)
+    # an earlier attempt that was stopped (stream quit) keeps KWin busy for up to 2 minutes
+    [[ $reply == *"already in progress"* ]] || break
+    sleep 2
+  done
   [[ $reply == "b true" ]] || cancel "an app didn't close (unsaved work?)"
   open=$(x11_apps) || cancel "couldn't check for open X11 apps (is xprop installed?)"
   [[ -z $open ]] || cancel "still open: $open"

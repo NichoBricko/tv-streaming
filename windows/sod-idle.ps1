@@ -21,9 +21,13 @@ function Write-Log([string]$Text) {
     Add-Content -Path (Join-Path $StateDir 'idle.log') -Value $line -Encoding ASCII
 }
 
+# "Process terminated": the app ended by itself, which ends the stream without a
+# "CLIENT DISCONNECTED"
+$StreamEvents = 'CLIENT (CONNECTED|DISCONNECTED)|Process terminated'
+
 # Last connect/disconnect in Sunshine's log -> Connected, Time ($null if there is none)
 function Get-StreamState([string[]]$Lines) {
-    $last = $Lines | Where-Object { $_ -match 'CLIENT (CONNECTED|DISCONNECTED)' } | Select-Object -Last 1
+    $last = $Lines | Where-Object { $_ -match $StreamEvents } | Select-Object -Last 1
     $time = $null
     if ("$last" -match '\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)') {
         $time = [datetime]::ParseExact($Matches[1], 'yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
@@ -67,7 +71,7 @@ while ($true) {
     $previous = $now
     try {
         $lines = @()
-        if (Test-Path $SunshineLog) { $lines = @(Select-String -Path $SunshineLog -Pattern 'CLIENT (CONNECTED|DISCONNECTED)' | ForEach-Object { $_.Line }) }
+        if (Test-Path $SunshineLog) { $lines = @(Select-String -Path $SunshineLog -Pattern $StreamEvents | ForEach-Object { $_.Line }) }
         $stream = Get-StreamState $lines
         $activity = @($floor, $now.AddMilliseconds(-[double][Sod.Win]::IdleMs()))
         if ($stream.Time) { $activity += $stream.Time }

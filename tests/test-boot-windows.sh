@@ -46,7 +46,8 @@ case $1 in show-user) echo 7 ;; show-session) echo yes ;; esac
 E
   fake busctl <<'E'
 #!/bin/bash
-echo "busctl $*" >> "$T/calls"; [[ ! -e $T/kwin-timeout ]] || exit 1
+echo "busctl $*" >> "$T/calls"; [[ ! -e $T/kwin-timeout ]] || { echo "Call failed: Connection timed out" >&2; exit 1; }
+if [[ -s $T/kwin-busy ]]; then sed -i 1d "$T/kwin-busy"; echo "Call failed: Operation already in progress" >&2; exit 1; fi
 cat "$T/kwin" 2>/dev/null || echo "b true"
 E
   fake xprop <<'E'
@@ -63,7 +64,7 @@ E
 E
 }
 sys() { env -i T="$T" PATH="$T/bin:/usr/bin" SOD_ENV=/dev/null SOD_RUN="$T/run" SOD_PARTS="$T/parts" "$REPO/lib/sunshine-boot-windows" "$@" > "$T/out" 2>&1; }
-usr() { env -i T="$T" PATH="$T/bin:/usr/bin" HOME="$T/home" DISPLAY=:9 XDG_RUNTIME_DIR="$T/run" SOD_CONFIG=/dev/null SOD_ENV=/dev/null \
+usr() { env -i T="$T" PATH="$T/bin:/usr/bin" HOME="$T/home" DISPLAY=:9 XDG_RUNTIME_DIR="$T/run" SOD_CONFIG=/dev/null SOD_ENV=/dev/null CLOSE_APPS_SECONDS="${LIMIT:-2}" \
         SOD_RUN="$T/run" SOD_PARTS="$T/parts" SOD_BOOT_LIB="$REPO/lib/sunshine-boot-windows" "$REPO/bin/sunshine-boot-windows" "$@" > "$T/out" 2>&1; }
 ok()  { if "${@:2}"; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); echo "FAIL: $1"; sed 's/^/    /' "$T/out" "$T/calls"; fi; }
 not() { ! "$@"; }
@@ -125,6 +126,36 @@ reset; echo '0x1 "steamwebhelper", "steam"' > "$T/x11"; usr run; ok "Steam's own
 reset; rm "$T/bin/xprop"; printf '#!/bin/bash\nexit 127\n' > "$T/bin/xprop"; chmod +x "$T/bin/xprop"
 ok "can't list X11 apps: fails" not usr run; ok "can't list X11 apps: no restart" not called "$START"
 reset; touch "$T/game"; ok "game started meanwhile: fails" not usr run; ok "game started meanwhile: no restart" not called "$START"
+
+reset; printf 'x\nx\n' > "$T/kwin-busy"; usr run
+ok "KWin still busy with an earlier attempt: waits, then restarts" called "$START"
+reset; yes x | head -n 200000 > "$T/kwin-busy"; ok "KWin stays busy: fails" not usr run
+ok "KWin stays busy: no restart" not called "$START"
+ok "KWin stays busy: says so" grep -q 'earlier attempt' "$T/out"
+reset; LIMIT=600 usr run
+ok "limit stays below KWin's own 2 minutes" grep -qE -- '--timeout=(10[0-9]|110) ' "$T/calls"
+
+# ---- who is streaming? (sunshine-on-demand, used by desk-return and idle-stop)
+reset
+fake journalctl <<< $'#!/bin/bash\ncat "$T/journal"'
+connected() { env -i T="$T" PATH="$T/bin:/usr/bin" HOME="$T/home" XDG_RUNTIME_DIR="$T/run" SOD_CONFIG=/dev/null "$REPO/bin/sunshine-on-demand" connected > "$T/out" 2>&1; }
+printf 'CLIENT DISCONNECTED\nCLIENT CONNECTED\n' > "$T/journal"; ok "connected" connected
+printf 'CLIENT CONNECTED\nCLIENT DISCONNECTED\n' > "$T/journal"; ok "disconnected" not connected
+printf 'CLIENT CONNECTED\nProcess terminated\n' > "$T/journal"; ok "the app ended the stream: not connected" not connected
+: > "$T/journal"; ok "nobody yet: not connected" not connected
+idle() { # idle <seconds since the last event> <event>: does idle-stop stop Sunshine?
+  : > "$T/calls"; printf '%s.5 host sunshine[1]: Info: %s\n' $(( $(date +%s) - 900 )) "CLIENT CONNECTED" $(( $(date +%s) - $1 )) "$2" > "$T/journal"
+  mkdir -p "$T/idle"; cp "$REPO/bin/sunshine-idle-stop" "$T/idle/"
+  printf '#!/bin/bash\necho "on-demand $*" >> "$T/calls"\n' > "$T/idle/sunshine-on-demand"
+  cp "$T/idle/sunshine-on-demand" "$T/idle/sunshine-display-mode"; cp "$T/idle/sunshine-on-demand" "$T/idle/sunshine-cursor"; chmod +x "$T"/idle/*
+  env -i T="$T" PATH="$T/bin:/usr/bin" HOME="$T/home" XDG_RUNTIME_DIR="$T/run" SOD_CONFIG=/dev/null IDLE_LIMIT=600 "$T/idle/sunshine-idle-stop" > "$T/out" 2>&1
+  grep -q 'on-demand stop' "$T/calls"
+}
+fake systemctl <<< $'#!/bin/bash\n[[ $* != *ActiveEnterTimestamp* ]] || echo "2026-01-01 00:00:00"'
+ok "idle-stop: stops after a disconnect" idle 700 "CLIENT DISCONNECTED"
+ok "idle-stop: stops after the app ended the stream" idle 700 "Process terminated"
+ok "idle-stop: not before the limit" not idle 300 "Process terminated"
+ok "idle-stop: never while connected" not idle 700 "CLIENT CONNECTED"
 
 # ---- apps.json
 reset

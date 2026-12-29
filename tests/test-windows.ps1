@@ -60,6 +60,11 @@ Check 'connected' (Get-StreamState @($d, $c)).Connected $true
 $s = Get-StreamState @($c, $d)
 Check 'disconnected' $s.Connected $false
 Check 'disconnect time' $s.Time.ToString('HH:mm') '21:30'
+$e = '[2026-12-29 21:40:00.123]: Info: Process terminated'
+$s = Get-StreamState @($c, $e)
+Check 'app ended the stream: not connected' $s.Connected $false
+Check 'app ended the stream: time' $s.Time.ToString('HH:mm') '21:40'
+Check 'watched log lines' ((@($c, $d, $e, 'x') | Where-Object { $_ -match $StreamEvents }).Count) 3
 Check 'empty log' (Get-StreamState @()).Connected $false
 
 $now = [datetime]'2026-12-29T22:00:00'
